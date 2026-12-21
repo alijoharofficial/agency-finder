@@ -1,0 +1,48 @@
+import { handle, jsonError } from "@/lib/api";
+import { buildCsv, buildXlsx } from "@/lib/export";
+import { defaultSort } from "@/lib/pipeline/clean";
+import { exportQuerySchema } from "@/lib/schemas";
+import { getStore } from "@/lib/storage";
+import { toSummary } from "@/lib/types";
+
+export const maxDuration = 30;
+
+export const GET = handle(async (req: Request, ctx: RouteContext<"/api/runs/[id]/export">) => {
+  const { id } = await ctx.params;
+  const q = exportQuerySchema.parse(Object.fromEntries(new URL(req.url).searchParams));
+  const store = getStore();
+  const run = await store.getRun(id);
+  if (!run) return jsonError(404, "Run not found");
+
+  let places = (await store.getPlaces(id)).sort(defaultSort);
+  if (!places.length && run.counts.kept > 0) {
+    return jsonError(410, "Place details for this run have expired (Google data is kept for a limited time). Re-run the search to refresh.");
+  }
+  if (q.ids) {
+    const set = new Set(q.ids);
+    places = places.filter((p) => set.has(p.placeId));
+  }
+  if (q.onlyEmail) places = places.filter((p) => p.emails.length > 0);
+  const statuses = await store.getStatuses(places.map((p) => p.placeId));
+
+  const date = new Date(run.createdAt).toISOString().slice(0, 10);
+  const base = `tech24-agencies-${date}-${run.params.radiusMiles}mi${q.onlyEmail ? "-with-email" : ""}`;
+
+  if (q.format === "csv") {
+    return new Response(buildCsv(places, statuses), {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${base}.csv"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+  const buf = await buildXlsx(places, statuses, toSummary(run));
+  return new Response(new Uint8Array(buf), {
+    headers: {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="${base}.xlsx"`,
+      "Cache-Control": "no-store",
+    },
+  });
+});

@@ -1,0 +1,40 @@
+import type { Agency, LeadStatus, Run, RunSummary } from "@/lib/types";
+
+export type StoreKind = "redis" | "memory";
+
+/** Persistence for runs, places, lead statuses and usage counters. */
+export interface Store {
+  readonly kind: StoreKind;
+
+  ping(): Promise<boolean>;
+
+  // Runs
+  getRun(id: string): Promise<Run | null>;
+  saveRun(run: Run): Promise<void>;
+  listRuns(limit?: number): Promise<RunSummary[]>;
+
+  // Places (per run, keyed by place id)
+  upsertPlaces(runId: string, places: Agency[]): Promise<void>;
+  getPlaces(runId: string): Promise<Agency[]>;
+  getPlacesByIds(runId: string, ids: string[]): Promise<Agency[]>;
+  deletePlaces(runId: string, ids: string[]): Promise<void>;
+
+  // Place ids seen in any previous run (stored long-term, allowed by Google's terms)
+  filterKnown(ids: string[]): Promise<Set<string>>;
+  addKnown(ids: string[]): Promise<void>;
+
+  // Lead statuses (global, by place id)
+  getStatuses(ids: string[]): Promise<Record<string, LeadStatus>>;
+  setStatus(placeId: string, status: LeadStatus): Promise<void>;
+
+  // Monthly Google request counter
+  getUsage(month: string): Promise<number>;
+  /** Atomically add n and return the new total. */
+  incrUsage(month: string, n: number): Promise<number>;
+
+  // Coordination
+  acquireLock(key: string, ttlSeconds: number): Promise<boolean>;
+  releaseLock(key: string): Promise<void>;
+  /** Fixed-window rate limit. Returns whether this hit is allowed. */
+  rateLimit(key: string, limit: number, windowSeconds: number): Promise<{ ok: boolean; retryAfter: number }>;
+}

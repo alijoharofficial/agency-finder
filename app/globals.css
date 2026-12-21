@@ -1,0 +1,146 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ───────────────────────────────────────────────────────────────
+   TECH24 brand tokens — swap the hex codes here (one place).
+   ─────────────────────────────────────────────────────────────── */
+:root {
+  --brand-primary: #0b1b3a; /* deep navy */
+  --brand-accent: #00c2ff; /* electric cyan */
+  --brand-accent-2: #7c5cff; /* violet — highlights only */
+  --brand-accent-strong: #0072a3; /* cyan darkened for AA text on light backgrounds */
+
+  --background: #f5f7fb;
+  --foreground: #0b1b3a;
+  --card: #ffffff;
+  --card-foreground: #0b1b3a;
+  --muted: #edf1f7;
+  --muted-foreground: #4e5d78;
+  --border: #dfe6f0;
+  --input: #cfd8e6;
+  --primary: var(--brand-primary);
+  --primary-foreground: #ffffff;
+  --accent: var(--brand-accent);
+  --accent-foreground: #04101f;
+  --highlight: var(--brand-accent-2);
+  --link: var(--brand-accent-strong);
+  --ring: #0095c8;
+  --success: #0b7a52;
+  --warning: #a2560b;
+  --danger: #c22f3a;
+  --dot: rgb(11 27 58 / 0.09);
+  --radius: 1rem;
+}
+
+.dark {
+  --background: #050c1b;
+  --foreground: #e6edf8;
+  --card: #0b1730;
+  --card-foreground: #e6edf8;
+  --muted: #12203c;
+  --muted-foreground: #9aaac4;
+  --border: #1c2b4a;
+  --input: #2a3c60;
+  --primary: var(--brand-accent);
+  --primary-foreground: #04101f;
+  --accent: var(--brand-accent);
+  --accent-foreground: #04101f;
+  --highlight: #a08bff;
+  --link: #5fd6ff;
+  --ring: #00c2ff;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --dot: rgb(0 194 255 / 0.08);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-highlight: var(--highlight);
+  --color-link: var(--link);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-brand: var(--brand-primary);
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-accent-2: var(--brand-accent-2);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --radius-sm: calc(var(--radius) - 8px);
+  --radius-md: calc(var(--radius) - 4px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-float: float 14s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(3%, -4%, 0) scale(1.06); }
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html { color-scheme: light; }
+  html.dark { color-scheme: dark; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection { background: rgb(0 194 255 / 0.25); }
+}
+
+@utility bg-dots {
+  background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@utility text-gradient {
+  background: linear-gradient(100deg, var(--brand-accent) 0%, var(--brand-accent-2) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Leaflet: dark tiles + themed controls */
+.leaflet-container.leaflet-container { font-family: var(--font-sans); background: var(--muted); border-radius: inherit; }
+.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) saturate(0.6); }
+.dark .leaflet-control-zoom a, .dark .leaflet-control-attribution {
+  background: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .leaflet-control-attribution a { color: var(--link) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
