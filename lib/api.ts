@@ -18,8 +18,11 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
         const where = first?.path?.length ? `${first.path.join(".")}: ` : "";
         return jsonError(400, `Invalid input — ${where}${first?.message ?? "check the form"}`);
       }
-      if (err instanceof RunError) return jsonError(err.status, err.message);
-      console.error(err);
+      if (err instanceof RunError) {
+        console.warn(`[api] ${err.status} ${err.message}`);
+        return jsonError(err.status, err.message);
+      }
+      console.error("[api] unhandled error", err);
       return jsonError(500, (err as Error).message || "Unexpected server error");
     }
   };

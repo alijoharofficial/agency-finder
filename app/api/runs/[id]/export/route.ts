@@ -1,6 +1,7 @@
 import { handle, jsonError } from "@/lib/api";
 import { buildCsv, buildXlsx } from "@/lib/export";
 import { defaultSort } from "@/lib/pipeline/clean";
+import { notFound } from "@/lib/pipeline/run";
 import { exportQuerySchema } from "@/lib/schemas";
 import { getStore } from "@/lib/storage";
 import { toSummary } from "@/lib/types";
@@ -12,7 +13,7 @@ export const GET = handle(async (req: Request, ctx: RouteContext<"/api/runs/[id]
   const q = exportQuerySchema.parse(Object.fromEntries(new URL(req.url).searchParams));
   const store = getStore();
   const run = await store.getRun(id);
-  if (!run) return jsonError(404, "Run not found");
+  if (!run) throw notFound();
 
   let places = (await store.getPlaces(id)).sort(defaultSort);
   if (!places.length && run.counts.kept > 0) {

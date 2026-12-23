@@ -21,6 +21,15 @@ const MX_BATCH = 25;
 const STEP_BUDGET_MS = 40_000;
 const LOCK_TTL_S = 75;
 
+/** "Run not found", with the likely cause when runs live in per-instance memory. */
+export function notFound(): RunError {
+  const hint =
+    getStore().kind === "memory"
+      ? " Without Upstash Redis, runs are kept in one server instance's memory and another instance can't see them — connect Upstash Redis (see Settings)."
+      : "";
+  return new RunError(`Run not found.${hint}`, 404);
+}
+
 export class RunError extends Error {
   constructor(message: string, public status = 400) {
     super(message);
@@ -122,7 +131,10 @@ export async function createRun(params: RunParams): Promise<Run> {
     seenIds: [],
   };
   log(run, demo ? "Demo mode: using sample Kuala Lumpur agencies (no API key connected)." : `Run created. Up to ${planned} Places requests planned.`);
+  // Build the grid + search queue right away so the first batch call starts searching.
+  stepGrid(run);
   await getStore().saveRun(run);
+  console.log(`[run] created run=${run.id} demo=${demo} cells=${cells.length} keywords=${params.keywords.length} tasks=${run.tasks.length} planned=${planned} store=${getStore().kind}`);
   return run;
 }
 
@@ -138,16 +150,24 @@ export interface StepResult {
 /** Advance a run by one small, idempotent batch. Safe to call repeatedly / concurrently. */
 export async function stepRun(id: string): Promise<StepResult> {
   const store = getStore();
+  const started = Date.now();
   const lockKey = `run:${id}`;
   if (!(await store.acquireLock(lockKey, LOCK_TTL_S))) {
     const run = await store.getRun(id);
-    if (!run) throw new RunError("Run not found", 404);
+    if (!run) throw notFound();
+    console.log(`[step] run=${id} stage=${run.stage} busy=true (another batch holds the lock)`);
     return { run: toSummary(run), places: [], busy: true };
   }
   try {
     const run = await store.getRun(id);
-    if (!run) throw new RunError("Run not found", 404);
-    if (run.status !== "running") return { run: toSummary(run), places: [] };
+    if (!run) throw notFound();
+    if (run.status !== "running") {
+      console.log(`[step] run=${id} stage=${run.stage} status=${run.status} nothing to do`);
+      return { run: toSummary(run), places: [] };
+    }
+    const stageBefore = run.stage;
+    const cursorsBefore = run.taskCursor + run.scanCursor + run.mxCursor;
+    const requestsBefore = run.requestsUsed;
 
     const deadline = Date.now() + STEP_BUDGET_MS;
     let result: Omit<StepResult, "run">;
@@ -180,6 +200,12 @@ export async function stepRun(id: string): Promise<StepResult> {
       result = { places: [] };
     }
     await store.saveRun(run);
+    const batch = run.taskCursor + run.scanCursor + run.mxCursor - cursorsBefore;
+    console.log(
+      `[step] run=${id} stage=${stageBefore}->${run.stage} status=${run.status} batch=${batch} ` +
+        `places=${result.places.length} requests=${run.requestsUsed - requestsBefore} durationMs=${Date.now() - started}` +
+        (run.error ? ` error="${run.error}"` : ""),
+    );
     return { run: toSummary(run), ...result };
   } finally {
     await store.releaseLock(lockKey);
@@ -456,7 +482,7 @@ function finish(run: Run) {
 export async function stopRun(id: string): Promise<RunSummary> {
   const store = getStore();
   const run = await store.getRun(id);
-  if (!run) throw new RunError("Run not found", 404);
+  if (!run) throw notFound();
   if (run.status === "running") {
     const places = await store.getPlaces(id);
     await store.addKnown(places.map((p) => p.placeId));

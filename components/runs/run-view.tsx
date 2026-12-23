@@ -63,6 +63,7 @@ function progressPct(run: RunSummary): number {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MAX_RETRIES = 3;
 
 export function RunView({ id }: { id: string }) {
   const [run, setRun] = useState<RunSummary | null>(null);
@@ -71,8 +72,13 @@ export function RunView({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const loopRef = useRef(false);
+  const genRef = useRef(0);
   const mountedRef = useRef(true);
+  const loopingRef = useRef(false);
+  const [clientLog, setClientLog] = useState<RunSummary["log"]>([]);
+  const addClientLog = useCallback((msg: string, level: "info" | "warn" | "error") => {
+    setClientLog((l) => [...l.slice(-30), { at: Date.now(), msg, level }]);
+  }, []);
   const prevStage = useRef<Stage | null>(null);
 
   const apply = useCallback((d: RunDetailResponse) => {
@@ -92,28 +98,35 @@ export function RunView({ id }: { id: string }) {
   );
 
   // The browser drives the run: one short batch per request, so it resumes after a refresh.
+  // Each loop gets a generation token; starting a new loop (or unmounting) retires the old one.
   const drive = useCallback(async () => {
-    if (loopRef.current) return;
-    loopRef.current = true;
-    setPaused(false);
+    const gen = ++genRef.current;
+    const alive = () => mountedRef.current && genRef.current === gen;
+    loopingRef.current = true;
     let failures = 0;
     try {
-      while (mountedRef.current && loopRef.current) {
+      while (alive()) {
         let res: StepResponse;
         try {
-          res = await apiFetch<StepResponse>(`/api/runs/${id}/step`, { method: "POST" });
+          res = await apiFetch<StepResponse>(`/api/runs/${id}/step`, { method: "POST", noRedirect: true });
           failures = 0;
         } catch (e) {
+          if (!alive()) break;
           failures++;
-          if (failures >= 4) {
-            toast.error(`Run paused: ${(e as Error).message}`);
+          const msg = (e as Error).message;
+          if (failures > MAX_RETRIES) {
+            addClientLog(`Batch failed: ${msg} Paused after ${MAX_RETRIES} retries — press Resume to try again.`, "error");
+            toast.error(`Run paused: ${msg}`, { id: "batch-error", description: undefined });
             setPaused(true);
             break;
           }
-          await sleep(1000 * 2 ** failures);
+          const wait = 1000 * 2 ** (failures - 1);
+          addClientLog(`Batch failed: ${msg} Retrying in ${wait / 1000}s (${failures}/${MAX_RETRIES}).`, "warn");
+          toast.error(`Batch failed: ${msg}`, { id: "batch-error", description: `Retry ${failures} of ${MAX_RETRIES} in ${wait / 1000}s` });
+          await sleep(wait);
           continue;
         }
-        if (!mountedRef.current) break;
+        if (!alive()) break;
         setRun(res.run);
         if (res.replace) {
           setPlaces(new Map(res.places.map((p) => [p.placeId, p])));
@@ -136,29 +149,33 @@ export function RunView({ id }: { id: string }) {
         if (res.busy) await sleep(1500);
       }
     } finally {
-      loopRef.current = false;
+      if (genRef.current === gen) loopingRef.current = false;
     }
-  }, [id]);
+  }, [id, addClientLog]);
 
   useEffect(() => {
     mountedRef.current = true;
+    const gens = genRef;
     apiFetch<RunDetailResponse>(`/api/runs/${id}`)
       .then(apply)
       .catch((e: Error) => setLoadError(e.message));
     return () => {
       mountedRef.current = false;
-      loopRef.current = false;
+      gens.current++; // retire any running loop
+      loopingRef.current = false;
     };
   }, [id, apply]);
 
+  // Auto-start as soon as an unfinished run is loaded (new runs land here straight after creation).
   const running = run?.status === "running";
   useEffect(() => {
-    if (running && !paused) void drive();
+    if (running && !paused && !loopingRef.current) void drive();
   }, [running, paused, drive]);
 
   async function stop() {
     setStopping(true);
-    loopRef.current = false;
+    genRef.current++; // stop the batch loop
+    loopingRef.current = false;
     try {
       const { run: r } = await apiFetch<{ run: RunSummary }>(`/api/runs/${id}/stop`, { method: "POST" });
       setRun(r);
@@ -232,7 +249,12 @@ export function RunView({ id }: { id: string }) {
           running ? (
             <>
               {paused && (
-                <Button onClick={() => setPaused(false)}>
+                <Button
+                  onClick={() => {
+                    addClientLog("Resumed by user.", "info");
+                    setPaused(false);
+                  }}
+                >
                   <Play /> Resume
                 </Button>
               )}
@@ -326,7 +348,7 @@ export function RunView({ id }: { id: string }) {
           </CardHeader>
           <CardContent>
             <ol className="max-h-56 space-y-2 overflow-y-auto pr-1 text-sm" aria-live="polite">
-              {[...run.log].reverse().slice(0, 12).map((l, i) => (
+              {[...run.log, ...clientLog].sort((a, b) => a.at - b.at).reverse().slice(0, 14).map((l, i) => (
                 <motion.li key={`${l.at}-${i}`} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} className="flex gap-2">
                   <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", l.level === "error" ? "bg-danger" : l.level === "warn" ? "bg-warning" : "bg-brand-accent")} />
                   <span>
