@@ -4,10 +4,13 @@ import { ZodError } from "zod";
 import { RunError } from "@/lib/pipeline/run";
 
 export function jsonError(status: number, error: string, extra?: Record<string, unknown>) {
-  return NextResponse.json({ error, ...extra }, { status });
+  return NextResponse.json({ ok: false, error, ...extra }, { status });
 }
 
-/** Wrap a route handler: turns validation / known errors into JSON with a helpful message. */
+/**
+ * Wrap a route handler so it ALWAYS answers JSON: validation / known errors get a helpful message,
+ * anything else becomes `{ ok: false, error }` with status 500 (and is logged for Vercel).
+ */
 export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response>) {
   return async (...args: A): Promise<Response> => {
     try {
@@ -22,8 +25,9 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
         console.warn(`[api] ${err.status} ${err.message}`);
         return jsonError(err.status, err.message);
       }
-      console.error("[api] unhandled error", err);
-      return jsonError(500, (err as Error).message || "Unexpected server error");
+      const req = args[0] instanceof Request ? args[0] : undefined;
+      console.error(`[api] 500 ${req ? `${req.method} ${new URL(req.url).pathname}` : ""}`, err);
+      return jsonError(500, (err as Error)?.message || "Unexpected server error");
     }
   };
 }

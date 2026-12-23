@@ -47,12 +47,16 @@ export class PlacesApiError extends Error {
 
 /** Called before every HTTP attempt; must throw to abort (e.g. when a cap is reached). */
 export type BeforeRequest = () => Promise<void>;
+/** Called after an attempt that did not succeed, so the reserved slot can be given back. */
+export type AfterFailure = () => Promise<void>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Places API (New) Text Search with exponential backoff on 429 / 5xx.
- * Every HTTP attempt is reported through `beforeRequest` so callers can count and cap usage.
+ * Places API (New) Text Search with exponential backoff on 5xx / network errors.
+ * 429 (quota exceeded) is NOT retried: retrying a daily quota only burns time.
+ * Every attempt is reserved through `beforeRequest`; failed attempts are handed back through
+ * `afterFailure`, so only successful requests count toward the caps.
  */
 export async function searchText(opts: {
   keyword: string;
@@ -61,6 +65,7 @@ export async function searchText(opts: {
   pageSize?: number;
   fieldMask?: string;
   beforeRequest: BeforeRequest;
+  afterFailure?: AfterFailure;
   maxRetries?: number;
 }): Promise<SearchTextResult> {
   const apiKey = config.placesApiKey;
@@ -97,6 +102,7 @@ export async function searchText(opts: {
         cache: "no-store",
       });
     } catch (err) {
+      await opts.afterFailure?.();
       if (attempt < maxRetries) {
         await sleep(backoff(attempt++));
         continue;
@@ -109,8 +115,10 @@ export async function searchText(opts: {
       return { places: json.places ?? [], nextPageToken: json.nextPageToken || undefined };
     }
 
-    const retryable = res.status === 429 || res.status >= 500;
+    await opts.afterFailure?.();
+    const retryable = res.status >= 500;
     if (retryable && attempt < maxRetries) {
+      await res.body?.cancel();
       await sleep(backoff(attempt++));
       continue;
     }
@@ -121,7 +129,7 @@ export async function searchText(opts: {
     } catch {
       /* ignore */
     }
-    throw new PlacesApiError(message, res.status, retryable);
+    throw new PlacesApiError(message, res.status, retryable || res.status === 429);
   }
 }
 

@@ -26,10 +26,13 @@ export const POST = handle(async () => {
       beforeRequest: async () => {
         await store.incrUsage(month, 1);
       },
+      afterFailure: async () => {
+        await store.incrUsage(month, -1); // only successful requests count
+      },
     });
     return NextResponse.json({
       ok: true,
-      message: `API key works — Places API (New) responded with ${res.places.length} result(s). 1 request counted.`,
+      message: `API key works — Places API (New) responded with ${res.places.length} result(s). 1 successful request counted.`,
     } satisfies TestKeyResponse);
   } catch (err) {
     const msg = err instanceof PlacesApiError ? err.message : (err as Error).message;

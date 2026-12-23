@@ -28,12 +28,16 @@ export interface RunDetailResponse {
   run: RunSummary;
   places: Agency[];
   statuses: Record<string, LeadStatus>;
+  /** Places are paged: total stored, and the next offset to request (null when done). */
+  total: number;
+  nextOffset: number | null;
 }
 
 export interface StepResponse {
   run: RunSummary;
   places: Agency[];
   replace?: boolean;
+  removed?: string[];
   busy?: boolean;
 }
 
@@ -47,5 +51,6 @@ export interface TestKeyResponse {
 }
 
 export interface ApiErrorBody {
+  ok: false;
   error: string;
 }

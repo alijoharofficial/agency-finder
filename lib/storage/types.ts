@@ -16,6 +16,8 @@ export interface Store {
   // Places (per run, keyed by place id)
   upsertPlaces(runId: string, places: Agency[]): Promise<void>;
   getPlaces(runId: string): Promise<Agency[]>;
+  /** All place ids stored for a run (cheap — no place data). */
+  getPlaceIds(runId: string): Promise<string[]>;
   getPlacesByIds(runId: string, ids: string[]): Promise<Agency[]>;
   deletePlaces(runId: string, ids: string[]): Promise<void>;
 

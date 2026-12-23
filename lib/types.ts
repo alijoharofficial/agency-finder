@@ -111,7 +111,9 @@ export interface RunSummary {
   status: RunStatus;
   requestsUsed: number;
   requestsPlanned: number;
-  capHit?: "run" | "month";
+  /** Why searching stopped early: our caps, Google's own quota (429) or a key/permission error. */
+  capHit?: "run" | "month" | "google" | "auth";
+  capMessage?: string;
   counts: RunCounts;
   progress: { tasksDone: number; tasksTotal: number; scanDone: number; scanTotal: number; mxDone: number; mxTotal: number };
   log: { at: number; msg: string; level?: "info" | "warn" | "error" }[];
@@ -129,6 +131,12 @@ export interface Run extends RunSummary {
   mx: Record<string, boolean | null>;
   /** Every place id seen in this run (kept or dropped) — used for unique counts. */
   seenIds: string[];
+  /** Cleaning works through stored place ids in small batches. */
+  cleanQueue?: string[];
+  cleanCursor?: number;
+  cleanRemoved?: number;
+  /** [placeId, reviewCount] of places to scan, collected while cleaning. */
+  scanCandidates?: [string, number][];
 }
 
 export function toSummary(run: Run): RunSummary {
@@ -143,6 +151,7 @@ export function toSummary(run: Run): RunSummary {
     requestsUsed: run.requestsUsed,
     requestsPlanned: run.requestsPlanned,
     capHit: run.capHit,
+    capMessage: run.capMessage,
     counts: run.counts,
     progress: run.progress,
     log: run.log,

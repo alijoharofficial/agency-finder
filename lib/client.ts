@@ -42,10 +42,28 @@ export async function apiFetch<T>(url: string, init?: ApiFetchOptions): Promise<
     window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
     throw new ApiError("Session expired — please sign in again.", 401);
   }
-  const data = await res.json().catch(() => ({}));
+  // Only parse JSON when the server says it is JSON. Platform errors (e.g. a Vercel 504
+  // timeout page) are HTML/text — show their first line instead of a JSON parse error.
+  const type = res.headers.get("content-type") ?? "";
+  let data: unknown = {};
+  let text = "";
+  if (type.includes("application/json")) {
+    try {
+      data = await res.json();
+    } catch {
+      throw new ApiError(`Server sent invalid JSON (HTTP ${res.status}).`, res.status);
+    }
+  } else {
+    text = (await res.text().catch(() => "")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+  }
   if (!res.ok) {
-    const msg = (data as { error?: string }).error ?? `Request failed (HTTP ${res.status})`;
+    const fallback =
+      res.status === 504 ? "the server took too long (Vercel function timeout)" : text || `request failed (HTTP ${res.status})`;
+    const msg = (data as { error?: string }).error ?? fallback;
     throw new ApiError(res.status >= 500 ? `Server error ${res.status}: ${msg}` : msg, res.status);
+  }
+  if (!type.includes("application/json")) {
+    throw new ApiError(`Unexpected response from server (HTTP ${res.status}, ${type || "no content type"}): ${text || "empty body"}`, res.status);
   }
   return data as T;
 }

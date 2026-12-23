@@ -15,6 +15,15 @@ const K = {
   rate: (key: string) => `af:rate:${key}`,
 };
 
+const PLACE_CHUNK = 200;
+
+/** String values from an HMGET reply: an array (raw mode) or a field→value object. */
+export function rawValues(reply: unknown): string[] {
+  if (!reply) return [];
+  const vals = Array.isArray(reply) ? reply : Object.values(reply as Record<string, unknown>);
+  return vals.filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
 /** Upstash Redis (Vercel Marketplace) implementation. Values are stored as JSON strings. */
 export class RedisStore implements Store {
   readonly kind = "redis" as const;
@@ -64,19 +73,33 @@ export class RedisStore implements Store {
     await pipe.exec();
   }
 
+  async getPlaceIds(runId: string) {
+    return (await this.redis.hkeys(K.places(runId))) as string[];
+  }
+
+  /**
+   * All places of a run. Reads ids first, then values in chunks, so no single Upstash
+   * response gets large. (With automaticDeserialization off, HGETALL returns a flat
+   * [field, value, …] array — parsing that as an object broke cleaning before.)
+   */
   async getPlaces(runId: string) {
-    const all = await this.redis.hgetall<Record<string, string>>(K.places(runId));
-    if (!all) return [];
-    return Object.values(all).map((v) => JSON.parse(v) as Agency);
+    const ids = await this.getPlaceIds(runId);
+    const out: Agency[] = [];
+    for (let i = 0; i < ids.length; i += PLACE_CHUNK) {
+      out.push(...(await this.getPlacesByIds(runId, ids.slice(i, i + PLACE_CHUNK))));
+    }
+    return out;
   }
 
   async getPlacesByIds(runId: string, ids: string[]) {
     if (!ids.length) return [];
-    const vals = await this.redis.hmget<Record<string, string | null>>(K.places(runId), ...ids);
-    if (!vals) return [];
-    return Object.values(vals)
-      .filter((v): v is string => Boolean(v))
-      .map((v) => JSON.parse(v) as Agency);
+    const out: Agency[] = [];
+    for (let i = 0; i < ids.length; i += PLACE_CHUNK) {
+      const chunk = ids.slice(i, i + PLACE_CHUNK);
+      const vals = await this.redis.hmget<Record<string, unknown>>(K.places(runId), ...chunk);
+      for (const v of rawValues(vals)) out.push(JSON.parse(v) as Agency);
+    }
+    return out;
   }
 
   async deletePlaces(runId: string, ids: string[]) {
@@ -103,9 +126,11 @@ export class RedisStore implements Store {
     if (!ids.length) return out;
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
-      const vals = await this.redis.hmget<Record<string, string | null>>(K.statuses, ...chunk);
+      const vals = await this.redis.hmget<Record<string, unknown>>(K.statuses, ...chunk);
       if (!vals) continue;
-      for (const [id, v] of Object.entries(vals)) if (v) out[id] = v as LeadStatus;
+      // Raw mode returns values in request order; object mode returns field → value.
+      if (Array.isArray(vals)) chunk.forEach((id, j) => vals[j] && (out[id] = vals[j] as LeadStatus));
+      else for (const [id, v] of Object.entries(vals as Record<string, string | null>)) if (v) out[id] = v as LeadStatus;
     }
     return out;
   }

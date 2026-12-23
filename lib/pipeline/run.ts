@@ -10,14 +10,14 @@ import { PlacesApiError, searchText } from "@/lib/places/google";
 import { getStore } from "@/lib/storage";
 import type { Agency, Run, RunParams, RunSummary, SearchTask } from "@/lib/types";
 import { toSummary } from "@/lib/types";
-import { dedupePlaces, defaultSort, dropReason, toAgency, type RawPlace } from "./clean";
+import { dedupePlaces, dropReason, toAgency, type RawPlace } from "./clean";
 
 const SEARCH_BATCH = 10;
 const SEARCH_CONCURRENCY = 4;
 const DEMO_SEARCH_BATCH = 40;
 const SCAN_BATCH = 5;
 const SCAN_CONCURRENCY = 5;
-const MX_BATCH = 25;
+const CLEAN_BATCH = 100;
 const STEP_BUDGET_MS = 40_000;
 const LOCK_TTL_S = 75;
 
@@ -144,6 +144,8 @@ export interface StepResult {
   places: Agency[];
   /** When true, `places` is the full list and replaces the client's copy. */
   replace?: boolean;
+  /** Place ids removed in this step. */
+  removed?: string[];
   busy?: boolean;
 }
 
@@ -166,7 +168,7 @@ export async function stepRun(id: string): Promise<StepResult> {
       return { run: toSummary(run), places: [] };
     }
     const stageBefore = run.stage;
-    const cursorsBefore = run.taskCursor + run.scanCursor + run.mxCursor;
+    const cursorsBefore = run.taskCursor + run.scanCursor + (run.cleanCursor ?? 0);
     const requestsBefore = run.requestsUsed;
 
     const deadline = Date.now() + STEP_BUDGET_MS;
@@ -186,13 +188,16 @@ export async function stepRun(id: string): Promise<StepResult> {
           result = await stepScan(run);
           break;
         case "checking":
-          result = await stepMx(run);
+          // Legacy stage: MX checks now happen inline while scanning.
+          finish(run);
+          result = { places: [] };
           break;
         default:
           result = { places: [] };
       }
     } catch (err) {
       if (err instanceof RunError) throw err;
+      console.error(`[step] run=${id} stage=${run.stage} failed`, err);
       run.status = "error";
       run.stage = "done";
       run.error = (err as Error).message;
@@ -200,10 +205,11 @@ export async function stepRun(id: string): Promise<StepResult> {
       result = { places: [] };
     }
     await store.saveRun(run);
-    const batch = run.taskCursor + run.scanCursor + run.mxCursor - cursorsBefore;
+    const batch = run.taskCursor + run.scanCursor + (run.cleanCursor ?? 0) - cursorsBefore;
     console.log(
       `[step] run=${id} stage=${stageBefore}->${run.stage} status=${run.status} batch=${batch} ` +
-        `places=${result.places.length} requests=${run.requestsUsed - requestsBefore} durationMs=${Date.now() - started}` +
+        `places=${result.places.length} removed=${result.removed?.length ?? 0} kept=${run.counts.kept} scanned=${run.counts.scanned} ` +
+        `withEmail=${run.counts.withEmail} requests=${run.requestsUsed - requestsBefore} durationMs=${Date.now() - started}` +
         (run.error ? ` error="${run.error}"` : ""),
     );
     return { run: toSummary(run), ...result };
@@ -232,7 +238,7 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
   const month = currentMonthKey();
   const found: { place: RawPlace; keyword: string }[] = [];
   let processed = 0;
-  let cap: "run" | "month" | undefined;
+  let stop: { kind: NonNullable<Run["capHit"]>; message: string } | undefined;
 
   if (run.demo) {
     const batch = run.tasks.slice(run.taskCursor, run.taskCursor + DEMO_SEARCH_BATCH);
@@ -248,7 +254,10 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
   } else {
     const maxRun = config.maxRequestsPerRun;
     const maxMonth = config.maxRequestsPerMonth;
+    // Reserve a slot before each attempt (keeps caps exact under concurrency) and hand it back
+    // when the attempt fails, so only successful Google requests are counted.
     const reserve = async () => {
+      if (stop) throw new CapReached(stop.kind === "month" ? "month" : "run");
       if (run.requestsUsed >= maxRun) throw new CapReached("run");
       run.requestsUsed++;
       const total = await store.incrUsage(month, 1);
@@ -258,9 +267,14 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
         throw new CapReached("month");
       }
     };
+    const refund = async () => {
+      run.requestsUsed = Math.max(0, run.requestsUsed - 1);
+      await store.incrUsage(month, -1);
+    };
 
     const batch = run.tasks.slice(run.taskCursor, run.taskCursor + SEARCH_BATCH);
     const outcomes = await mapLimit(batch, SEARCH_CONCURRENCY, async (task) => {
+      if (stop) return { task, skipped: true as const };
       if (Date.now() > deadline) return { task, skipped: true as const };
       try {
         const res = await searchText({
@@ -268,24 +282,32 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
           cell: run.cells[task.cell],
           pageToken: task.pageToken,
           beforeRequest: reserve,
+          afterFailure: refund,
+          maxRetries: 2,
         });
         return { task, res };
       } catch (err) {
-        return { task, err: err as Error };
+        const e = err as Error;
+        // Stop the rest of this batch at once on caps, Google quota or key problems.
+        if (e instanceof CapReached && !stop) {
+          stop = { kind: e.kind, message: e.message };
+        } else if (e instanceof PlacesApiError && e.status === 429 && !stop) {
+          stop = { kind: "google", message: e.message };
+        } else if (e instanceof PlacesApiError && (e.status === 401 || e.status === 403) && !stop) {
+          stop = { kind: "auth", message: `${e.message}. Check that the key is valid and "Places API (New)" is enabled.` };
+        }
+        return { task, err: e };
       }
     });
 
     for (const o of outcomes) {
-      if ("skipped" in o) break; // leave for next step, keep order
+      if ("skipped" in o) continue;
       if ("err" in o && o.err) {
-        if (o.err instanceof CapReached) {
-          cap = o.err.kind; // keep results from requests that already succeeded
-          continue;
+        const isStop = o.err instanceof CapReached || (o.err instanceof PlacesApiError && [401, 403, 429].includes(o.err.status));
+        if (!isStop) {
+          log(run, `Search "${o.task.keyword}" (cell ${o.task.cell + 1}) failed: ${o.err.message}`, "warn");
+          console.error(`[search] run=${run.id} keyword="${o.task.keyword}" cell=${o.task.cell} error=${o.err.message}`);
         }
-        if (o.err instanceof PlacesApiError && (o.err.status === 401 || o.err.status === 403)) {
-          throw new Error(`${o.err.message}. Check that the key is valid and "Places API (New)" is enabled.`);
-        }
-        log(run, `Search "${o.task.keyword}" (cell ${o.task.cell + 1}) failed: ${o.err.message}`, "warn");
         processed++;
         continue;
       }
@@ -298,10 +320,18 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
       }
       processed++;
     }
+    if (!stop) {
+      // Without a stop every outcome is processed in order; skipped (deadline) ones stay queued.
+      processed = 0;
+      for (const o of outcomes) {
+        if ("skipped" in o) break;
+        processed++;
+      }
+    }
   }
 
   run.taskCursor += processed;
-  run.progress.tasksDone = run.taskCursor;
+  run.progress.tasksDone = Math.min(run.taskCursor, run.tasks.length);
   run.counts.raw += found.length;
 
   // Clean as we go: closed / outside radius / seen in previous runs.
@@ -344,15 +374,17 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
     run.counts.kept += newCount;
   }
 
-  if (cap) {
-    run.capHit = cap;
-    log(
-      run,
-      cap === "run"
-        ? `Stopped searching: MAX_REQUESTS_PER_RUN (${config.maxRequestsPerRun}) reached. Continuing with what was found.`
-        : `Stopped searching: MAX_REQUESTS_PER_MONTH (${config.maxRequestsPerMonth}) reached. Continuing with what was found.`,
-      "warn",
-    );
+  if (stop) {
+    run.capHit = stop.kind;
+    run.capMessage = stop.message;
+    const why: Record<NonNullable<Run["capHit"]>, string> = {
+      run: `MAX_REQUESTS_PER_RUN (${config.maxRequestsPerRun}) reached`,
+      month: `MAX_REQUESTS_PER_MONTH (${config.maxRequestsPerMonth}) reached`,
+      google: `Google quota exceeded (429) — ${stop.message}`,
+      auth: stop.message,
+    };
+    log(run, `Stopped searching: ${why[stop.kind]}. Keeping ${run.counts.kept} agencies found so far and continuing.`, stop.kind === "auth" ? "error" : "warn");
+    console.error(`[search] run=${run.id} stopped kind=${stop.kind} message="${stop.message}"`);
     run.stage = "cleaning";
   } else if (run.taskCursor >= run.tasks.length) {
     log(run, `Searching complete: ${run.counts.raw} raw results, ${run.counts.kept} unique agencies kept.`);
@@ -361,48 +393,91 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
   return { places: changed };
 }
 
+/**
+ * Cleaning works from stored data in small batches (never the whole list in one request):
+ * drop anything outside the radius, mark places without a website, remember place ids,
+ * and collect the scan queue.
+ */
 async function stepClean(run: Run): Promise<Omit<StepResult, "run">> {
   const store = getStore();
   const radiusKm = milesToKm(run.params.radiusMiles);
-  let places = await store.getPlaces(run.id);
-  const outside = places.filter((p) => p.distanceKm > radiusKm).map((p) => p.placeId);
-  if (outside.length) {
-    await store.deletePlaces(run.id, outside);
-    places = places.filter((p) => !outside.includes(p.placeId));
+  if (!run.cleanQueue) {
+    run.cleanQueue = await store.getPlaceIds(run.id);
+    run.cleanCursor = 0;
+    run.cleanRemoved = 0;
+    run.scanCandidates = [];
+    run.counts.withWebsite = 0;
   }
-  places.sort(defaultSort);
+  const ids = run.cleanQueue.slice(run.cleanCursor ?? 0, (run.cleanCursor ?? 0) + CLEAN_BATCH);
+  const places = await store.getPlacesByIds(run.id, ids);
 
-  // Remember place ids long-term so later runs can skip them.
-  await store.addKnown(places.map((p) => p.placeId));
-
+  const removed: string[] = [];
+  const keep: Agency[] = [];
   for (const p of places) {
+    if (p.distanceKm > radiusKm) {
+      removed.push(p.placeId);
+      continue;
+    }
     if (!p.website) {
       p.scan = "skipped";
       p.scanNote = "No website";
-    } else if (!run.params.scanWebsites) {
-      p.scan = "skipped";
-      p.scanNote = "Website scan off";
+    } else if (!run.params.scanWebsites && p.scan === "pending") {
+      p.scanNote = "Not scanned yet — use “Scan emails”";
     }
+    keep.push(p);
   }
-  await store.upsertPlaces(run.id, places);
+  if (removed.length) await store.deletePlaces(run.id, removed);
+  await store.addKnown(keep.map((p) => p.placeId));
+  await store.upsertPlaces(run.id, keep);
 
-  run.counts.kept = places.length;
-  run.counts.withWebsite = places.filter((p) => p.website).length;
-  run.scanQueue = run.params.scanWebsites
-    ? places.filter((p) => p.website && p.scan === "pending").sort((a, b) => (b.reviewCount ?? 0) - (a.reviewCount ?? 0)).map((p) => p.placeId)
-    : [];
-  run.scanCursor = 0;
-  run.progress.scanTotal = run.scanQueue.length;
-  log(
-    run,
-    `Cleaned: ${places.length} agencies (dropped ${run.counts.droppedClosed} closed, ${run.counts.droppedOutside} outside radius, ${run.counts.droppedPrevious} seen before). ${run.counts.withWebsite} have a website.`,
-  );
-  if (run.scanQueue.length) {
-    run.stage = "scanning";
-  } else {
-    finish(run);
+  run.cleanRemoved = (run.cleanRemoved ?? 0) + removed.length;
+  run.counts.withWebsite += keep.filter((p) => p.website).length;
+  if (run.params.scanWebsites) {
+    for (const p of keep) if (p.website && p.scan === "pending") run.scanCandidates!.push([p.placeId, p.reviewCount ?? 0]);
   }
-  return { places, replace: true };
+  run.cleanCursor = (run.cleanCursor ?? 0) + ids.length;
+
+  if (run.cleanCursor >= run.cleanQueue.length) {
+    run.counts.kept = run.cleanQueue.length - run.cleanRemoved;
+    run.scanQueue = (run.scanCandidates ?? []).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+    run.scanCursor = 0;
+    run.progress.scanTotal = run.scanQueue.length;
+    run.cleanQueue = undefined;
+    run.scanCandidates = undefined;
+    log(
+      run,
+      `Cleaned: ${run.counts.kept} agencies (dropped ${run.counts.droppedClosed} closed, ${run.counts.droppedOutside} outside radius, ${run.counts.droppedPrevious} seen before). ${run.counts.withWebsite} have a website.`,
+    );
+    if (run.scanQueue.length) run.stage = "scanning";
+    else finish(run);
+  }
+  return { places: keep, removed };
+}
+
+/** Scan one agency's website (demo data in demo mode). */
+async function scanAgency(run: Run, p: Agency): Promise<Agency> {
+  if (!p.website) return { ...p, scan: "skipped", scanNote: "No website" };
+  if (run.demo) {
+    await new Promise((r) => setTimeout(r, 150 + Math.random() * 250));
+    const d = demoScan(p.placeId);
+    const emails = sortEmails(d.emails.map((e) => ({ ...e, type: classifyEmail(e.address, p.website) })));
+    return { ...p, emails, socials: { ...p.socials, ...d.socials }, scan: "done", scanNote: emails.length ? undefined : "No email on site" };
+  }
+  const r = await scanWebsite(p.website);
+  return { ...p, emails: r.emails, socials: { ...p.socials, ...r.socials }, scan: r.state, scanNote: r.note };
+}
+
+/** MX-check every new email domain in these places (cached per run) and stamp the results. */
+async function applyMx(run: Run, places: Agency[]) {
+  const domains = new Set<string>();
+  for (const p of places) for (const e of p.emails) {
+    const d = e.address.split("@")[1];
+    if (d && !(d in run.mx)) domains.add(d);
+  }
+  const list = [...domains];
+  const results = await mapLimit(list, 10, async (d) => (run.demo ? demoMx(d) : await checkMx(d)));
+  list.forEach((d, i) => (run.mx[d] = results[i]));
+  for (const p of places) p.emails = p.emails.map((e) => ({ ...e, mxValid: run.mx[e.address.split("@")[1]] ?? null }));
 }
 
 async function stepScan(run: Run): Promise<Omit<StepResult, "run">> {
@@ -410,17 +485,8 @@ async function stepScan(run: Run): Promise<Omit<StepResult, "run">> {
   const ids = run.scanQueue.slice(run.scanCursor, run.scanCursor + SCAN_BATCH);
   const places = await store.getPlacesByIds(run.id, ids);
 
-  const scanned = await mapLimit(places, SCAN_CONCURRENCY, async (p): Promise<Agency> => {
-    if (!p.website) return { ...p, scan: "skipped", scanNote: "No website" };
-    if (run.demo) {
-      await new Promise((r) => setTimeout(r, 150 + Math.random() * 250));
-      const d = demoScan(p.placeId);
-      const emails = sortEmails(d.emails.map((e) => ({ ...e, type: classifyEmail(e.address, p.website) })));
-      return { ...p, emails, socials: d.socials, scan: "done", scanNote: emails.length ? undefined : "No email found" };
-    }
-    const r = await scanWebsite(p.website);
-    return { ...p, emails: r.emails, socials: { ...p.socials, ...r.socials }, scan: r.state, scanNote: r.note };
-  });
+  const scanned = await mapLimit(places, SCAN_CONCURRENCY, (p) => scanAgency(run, p));
+  await applyMx(run, scanned);
 
   await store.upsertPlaces(run.id, scanned);
   run.scanCursor += ids.length;
@@ -430,46 +496,11 @@ async function stepScan(run: Run): Promise<Omit<StepResult, "run">> {
   run.counts.emails += scanned.reduce((n, p) => n + p.emails.length, 0);
 
   if (run.scanCursor >= run.scanQueue.length) {
-    log(run, `Website scan complete: ${run.counts.withEmail} of ${run.counts.scanned} sites had an email.`);
-    const all = await store.getPlaces(run.id);
-    const domains = new Set<string>();
-    for (const p of all) for (const e of p.emails) domains.add(e.address.split("@")[1]);
-    run.mxQueue = [...domains];
-    run.mxCursor = 0;
-    run.progress.mxTotal = run.mxQueue.length;
-    if (run.mxQueue.length) run.stage = "checking";
-    else finish(run);
-  }
-  return { places: scanned };
-}
-
-async function stepMx(run: Run): Promise<Omit<StepResult, "run">> {
-  const store = getStore();
-  const domains = run.mxQueue.slice(run.mxCursor, run.mxCursor + MX_BATCH);
-  const results = await mapLimit(domains, 10, async (d) => (run.demo ? demoMx(d) : await checkMx(d)));
-  domains.forEach((d, i) => (run.mx[d] = results[i]));
-  run.mxCursor += domains.length;
-  run.progress.mxDone = run.mxCursor;
-
-  const all = await store.getPlaces(run.id);
-  const batchSet = new Set(domains);
-  const changed: Agency[] = [];
-  for (const p of all) {
-    if (!p.emails.some((e) => batchSet.has(e.address.split("@")[1]))) continue;
-    p.emails = p.emails.map((e) => {
-      const d = e.address.split("@")[1];
-      return batchSet.has(d) ? { ...e, mxValid: run.mx[d] ?? null } : e;
-    });
-    changed.push(p);
-  }
-  await store.upsertPlaces(run.id, changed);
-
-  if (run.mxCursor >= run.mxQueue.length) {
     const bad = Object.values(run.mx).filter((v) => v === false).length;
-    log(run, `Email check complete: ${run.mxQueue.length} domains checked, ${bad} without mail servers.`);
+    log(run, `Website scan complete: ${run.counts.withEmail} of ${run.counts.scanned} sites had an email (${bad} email domains without a mail server).`);
     finish(run);
   }
-  return { places: changed };
+  return { places: scanned };
 }
 
 function finish(run: Run) {

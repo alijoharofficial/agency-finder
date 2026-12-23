@@ -60,6 +60,9 @@ export class MemoryStore implements Store {
   async getPlaces(runId: string) {
     return [...this.bucket(runId).values()].map(clone);
   }
+  async getPlaceIds(runId: string) {
+    return [...this.bucket(runId).keys()];
+  }
   async getPlacesByIds(runId: string, ids: string[]) {
     const b = this.bucket(runId);
     return ids.map((id) => b.get(id)).filter((p): p is Agency => Boolean(p)).map(clone);

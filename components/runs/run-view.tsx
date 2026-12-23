@@ -63,6 +63,22 @@ function progressPct(run: RunSummary): number {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function capText(run: RunSummary): string {
+  const kept = "Results found so far were kept and processed.";
+  switch (run.capHit) {
+    case "run":
+      return `MAX_REQUESTS_PER_RUN was reached, so searching stopped early. ${kept}`;
+    case "month":
+      return `MAX_REQUESTS_PER_MONTH was reached, so searching stopped early. ${kept}`;
+    case "google":
+      return `Google's own quota was exceeded (HTTP 429${run.capMessage ? `: ${run.capMessage.replace(/^Places API error 429:\s*/, "")}` : ""}). Searching stopped without retrying. ${kept}`;
+    case "auth":
+      return `${run.capMessage ?? "Google rejected the API key"}. ${kept}`;
+    default:
+      return "";
+  }
+}
 const MAX_RETRIES = 3;
 
 export function RunView({ id }: { id: string }) {
@@ -81,21 +97,29 @@ export function RunView({ id }: { id: string }) {
   }, []);
   const prevStage = useRef<Stage | null>(null);
 
-  const apply = useCallback((d: RunDetailResponse) => {
-    if (!mountedRef.current) return;
-    setRun(d.run);
-    setPlaces(new Map(d.places.map((p) => [p.placeId, p])));
-    setStatuses(d.statuses);
-    prevStage.current = d.run.stage;
-  }, []);
-
-  const load = useCallback(
-    () =>
-      apiFetch<RunDetailResponse>(`/api/runs/${id}`)
-        .then(apply)
-        .catch((e: Error) => setLoadError(e.message)),
-    [id, apply],
-  );
+  // Load the run, then its places page by page (big runs never travel in one response).
+  const load = useCallback(async () => {
+    try {
+      let d = await apiFetch<RunDetailResponse>(`/api/runs/${id}?offset=0`);
+      if (!mountedRef.current) return;
+      setRun(d.run);
+      setPlaces(new Map(d.places.map((p) => [p.placeId, p])));
+      setStatuses(d.statuses);
+      prevStage.current = d.run.stage;
+      while (d.nextOffset !== null && mountedRef.current) {
+        d = await apiFetch<RunDetailResponse>(`/api/runs/${id}?offset=${d.nextOffset}`);
+        const page = d;
+        setPlaces((prev) => {
+          const next = new Map(prev);
+          for (const p of page.places) if (!next.has(p.placeId)) next.set(p.placeId, p);
+          return next;
+        });
+        setStatuses((s) => ({ ...page.statuses, ...s }));
+      }
+    } catch (e) {
+      if (mountedRef.current) setLoadError((e as Error).message);
+    }
+  }, [id]);
 
   // The browser drives the run: one short batch per request, so it resumes after a refresh.
   // Each loop gets a generation token; starting a new loop (or unmounting) retires the old one.
@@ -130,15 +154,16 @@ export function RunView({ id }: { id: string }) {
         setRun(res.run);
         if (res.replace) {
           setPlaces(new Map(res.places.map((p) => [p.placeId, p])));
-        } else if (res.places.length) {
+        } else if (res.places.length || res.removed?.length) {
           setPlaces((prev) => {
             const next = new Map(prev);
             for (const p of res.places) next.set(p.placeId, p);
+            for (const r of res.removed ?? []) next.delete(r);
             return next;
           });
         }
         if (prevStage.current !== res.run.stage) {
-          if (res.run.capHit && res.run.stage === "cleaning") toast.warning("Request cap reached — search stopped cleanly. Continuing with results so far.");
+          if (res.run.capHit && res.run.stage === "cleaning") toast.warning(capText(res.run));
           if (res.run.stage === "done") {
             if (res.run.status === "error") toast.error(res.run.error ?? "Run failed");
             else toast.success(`Done — ${res.run.counts.kept} agencies, ${res.run.counts.withEmail} with email`);
@@ -156,15 +181,13 @@ export function RunView({ id }: { id: string }) {
   useEffect(() => {
     mountedRef.current = true;
     const gens = genRef;
-    apiFetch<RunDetailResponse>(`/api/runs/${id}`)
-      .then(apply)
-      .catch((e: Error) => setLoadError(e.message));
+    void Promise.resolve().then(load); // async: state is set from the response, not synchronously
     return () => {
       mountedRef.current = false;
       gens.current++; // retire any running loop
       loopingRef.current = false;
     };
-  }, [id, apply]);
+  }, [load]);
 
   // Auto-start as soon as an unfinished run is loaded (new runs land here straight after creation).
   const running = run?.status === "running";
@@ -324,7 +347,7 @@ export function RunView({ id }: { id: string }) {
             {run.capHit && (
               <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="flex gap-2 rounded-xl bg-warning/10 p-3 text-sm text-warning" role="status">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                {run.capHit === "run" ? "MAX_REQUESTS_PER_RUN" : "MAX_REQUESTS_PER_MONTH"} was reached, so searching stopped early. Results found so far were kept and processed.
+                {capText(run)}
               </motion.p>
             )}
             {run.error && (

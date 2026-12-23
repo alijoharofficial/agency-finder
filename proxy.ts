@@ -14,7 +14,7 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/api/")) {
     // API routes never redirect: they answer 401 JSON so the client can show the error.
     console.warn(`[auth] 401 ${request.method} ${pathname} (no valid session cookie)`);
-    return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: "Not signed in" }, { status: 401 });
   }
   const url = request.nextUrl.clone();
   url.pathname = "/login";
