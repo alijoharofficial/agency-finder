@@ -41,12 +41,15 @@ export function ResultsTable({
   statuses,
   onStatusChange,
   live,
+  scanning,
 }: {
   runId: string;
   places: Agency[];
   statuses: Record<string, LeadStatus>;
   onStatusChange: (placeId: string, status: LeadStatus) => void;
   live?: boolean;
+  /** A website scan is in progress (main run or "Scan emails"). */
+  scanning?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [hasEmail, setHasEmail] = useState(false);
@@ -292,7 +295,7 @@ export function ResultsTable({
                         )}
                       </td>
                       <td className="px-3 py-3 align-top">
-                        <EmailList emails={p.emails} scanning={p.scan === "pending" && Boolean(p.website)} />
+                        <EmailList p={p} scanning={Boolean(scanning)} />
                       </td>
                       <td className="px-3 py-3 align-top">
                         <EmailTypeBadge emails={p.emails} />
@@ -342,7 +345,7 @@ export function ResultsTable({
                     </div>
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{p.address}</p>
                     <div className="mt-3 space-y-2">
-                      <EmailList emails={p.emails} scanning={p.scan === "pending" && Boolean(p.website)} />
+                      <EmailList p={p} scanning={Boolean(scanning)} />
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <EmailTypeBadge emails={p.emails} />
                         {p.rating && (
@@ -417,9 +420,28 @@ function SortTh({
 
 const Dash = () => <span className="text-muted-foreground/60">—</span>;
 
-function EmailList({ emails, scanning }: { emails: EmailInfo[]; scanning?: boolean }) {
+/** Why there is no email, shown in place of the address list. */
+function noEmailReason(p: Agency, scanning: boolean): { text: string; tone: "muted" | "warn" | "info" } {
+  if (!p.website) return { text: "No website", tone: "muted" };
+  if (p.scan === "pending") return scanning ? { text: "Waiting for scan…", tone: "info" } : { text: "Not scanned — use “Scan emails”", tone: "info" };
+  const reason = p.site?.reason ?? p.scanNote ?? (p.scan === "done" ? "no email on site" : "site unreachable");
+  return { text: reason.charAt(0).toUpperCase() + reason.slice(1), tone: p.scan === "done" ? "muted" : "warn" };
+}
+
+function EmailList({ p, scanning }: { p: Agency; scanning: boolean }) {
+  const emails: EmailInfo[] = p.emails;
   if (!emails.length) {
-    return scanning ? <span className="text-xs text-muted-foreground">Waiting for scan…</span> : <Dash />;
+    const r = noEmailReason(p, scanning);
+    const pages = p.site?.pagesChecked.length;
+    return (
+      <span
+        className={cn("text-xs", r.tone === "warn" ? "text-warning" : r.tone === "info" ? "text-link" : "text-muted-foreground")}
+        title={pages ? `${pages} page(s) checked${p.site?.httpStatus ? ` · HTTP ${p.site.httpStatus}` : ""}` : undefined}
+      >
+        {r.text}
+        {pages ? <span className="text-muted-foreground/70"> · {pages}p</span> : null}
+      </span>
+    );
   }
   return (
     <ul className="space-y-1">
@@ -469,7 +491,7 @@ function EmailTypeBadge({ emails }: { emails: EmailInfo[] }) {
 }
 
 function ScanNote({ p }: { p: Agency }) {
-  if (p.scan === "blocked") return <p className="mt-0.5 text-xs text-warning">robots.txt blocked scan</p>;
+  if (p.scan === "blocked") return <p className="mt-0.5 text-xs text-warning">Scan blocked: {p.scanNote ?? "robots.txt"}</p>;
   if (p.scan === "failed") return <p className="mt-0.5 text-xs text-muted-foreground">{p.scanNote ?? "Site unreachable"}</p>;
   return null;
 }

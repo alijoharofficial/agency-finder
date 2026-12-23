@@ -30,9 +30,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { RunDetailResponse, StepResponse } from "@/lib/api-types";
 import { apiFetch } from "@/lib/client";
 import { milesToKm } from "@/lib/places/geo";
-import type { Agency, LeadStatus, RunSummary, Stage } from "@/lib/types";
+import type { Agency, JobKind, JobStatus, LeadStatus, RunSummary, Stage } from "@/lib/types";
 import { STAGE_LABEL, STAGES } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
+import { JobsPanel } from "./jobs-panel";
 import { RunStatusBadge } from "./run-status-badge";
 
 const STAGE_ICON: Record<Stage, typeof Grid3x3> = {
@@ -96,6 +97,8 @@ export function RunView({ id }: { id: string }) {
     setClientLog((l) => [...l.slice(-30), { at: Date.now(), msg, level }]);
   }, []);
   const prevStage = useRef<Stage | null>(null);
+  const prevJob = useRef<JobStatus | undefined>(undefined);
+  const [starting, setStarting] = useState<JobKind | null>(null);
 
   // Load the run, then its places page by page (big runs never travel in one response).
   const load = useCallback(async () => {
@@ -106,6 +109,7 @@ export function RunView({ id }: { id: string }) {
       setPlaces(new Map(d.places.map((p) => [p.placeId, p])));
       setStatuses(d.statuses);
       prevStage.current = d.run.stage;
+      prevJob.current = d.run.job?.status;
       while (d.nextOffset !== null && mountedRef.current) {
         d = await apiFetch<RunDetailResponse>(`/api/runs/${id}?offset=${d.nextOffset}`);
         const page = d;
@@ -170,7 +174,19 @@ export function RunView({ id }: { id: string }) {
           }
           prevStage.current = res.run.stage;
         }
-        if (res.run.status !== "running") break;
+        const job = res.run.job;
+        if (job && prevJob.current === "running" && job.status !== "running") {
+          const what = job.kind === "scan" ? "Email scan" : "Enrichment";
+          if (job.status === "done") {
+            toast.success(
+              job.kind === "scan"
+                ? `${what} done — ${job.stats.sitesWithEmail} of ${job.stats.processed} sites had an email`
+                : `${what} done — ${job.stats.decisionMakers} decision-makers, ${job.stats.verified} verified`,
+            );
+          } else if (job.status === "error") toast.error(`${what} failed: ${job.error ?? "unknown error"}`);
+        }
+        prevJob.current = job?.status;
+        if (res.run.status !== "running" && job?.status !== "running") break;
         if (res.busy) await sleep(1500);
       }
     } finally {
@@ -189,11 +205,38 @@ export function RunView({ id }: { id: string }) {
     };
   }, [load]);
 
-  // Auto-start as soon as an unfinished run is loaded (new runs land here straight after creation).
+  // Auto-start as soon as an unfinished run (or a follow-up job) is loaded — new runs land here
+  // straight after creation. "Resume" is only needed after a real pause.
   const running = run?.status === "running";
+  const jobRunning = run?.job?.status === "running";
+  const active = running || jobRunning;
   useEffect(() => {
-    if (running && !paused && !loopingRef.current) void drive();
-  }, [running, paused, drive]);
+    if (active && !paused && !loopingRef.current) void drive();
+  }, [active, paused, drive]);
+
+  const startJob = useCallback(
+    async (kind: JobKind, limit?: number) => {
+      setStarting(kind);
+      try {
+        const { run: r } = await apiFetch<{ run: RunSummary }>(`/api/runs/${id}/jobs`, {
+          method: "POST",
+          body: JSON.stringify({ kind, limit }),
+          noRedirect: true,
+        });
+        prevJob.current = r.job?.status;
+        setPaused(false);
+        setRun(r);
+        toast.success(kind === "scan" ? "Email scan started" : "Enrichment started");
+      } catch (e) {
+        const msg = (e as Error).message;
+        addClientLog(`Couldn't start ${kind === "scan" ? "the email scan" : "enrichment"}: ${msg}`, "error");
+        toast.error(msg);
+      } finally {
+        setStarting(null);
+      }
+    },
+    [id, addClientLog],
+  );
 
   async function stop() {
     setStopping(true);
@@ -202,7 +245,7 @@ export function RunView({ id }: { id: string }) {
     try {
       const { run: r } = await apiFetch<{ run: RunSummary }>(`/api/runs/${id}/stop`, { method: "POST" });
       setRun(r);
-      toast.success("Run stopped — results so far are kept");
+      toast.success(jobRunning ? "Stopped — everything processed so far is kept" : "Run stopped — results so far are kept");
       await load();
     } catch (e) {
       toast.error((e as Error).message);
@@ -269,7 +312,7 @@ export function RunView({ id }: { id: string }) {
         }
         description={`${formatDate(run.createdAt)} · ${p.radiusMiles} mi around ${p.center.lat.toFixed(4)}, ${p.center.lng.toFixed(4)} · ${p.keywords.length} keywords`}
         actions={
-          running ? (
+          active ? (
             <>
               {paused && (
                 <Button
@@ -338,7 +381,7 @@ export function RunView({ id }: { id: string }) {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <Counter icon={Search} label="Searches" value={run.progress.tasksDone} total={run.progress.tasksTotal} />
             <Counter icon={Building2} label="Agencies kept" value={run.counts.kept} sub={`${run.counts.raw} raw results`} />
-            <Counter icon={Globe} label="Sites scanned" value={run.progress.scanDone} total={run.progress.scanTotal} />
+            <Counter icon={Globe} label="Sites scanned" value={run.counts.scanned} total={run.counts.withWebsite || run.progress.scanTotal} />
             <Counter icon={MailCheck} label="With email" value={run.counts.withEmail} sub={`${run.counts.emails} emails`} tone="success" />
             <Counter icon={Gauge} label="API requests" value={run.requestsUsed} sub={run.demo ? "demo — none used" : `of ≤ ${run.requestsPlanned} planned`} />
           </div>
@@ -358,6 +401,8 @@ export function RunView({ id }: { id: string }) {
           </AnimatePresence>
         </CardContent>
       </Card>
+
+      {run.status !== "running" && <JobsPanel run={run} starting={starting} paused={paused} onStart={startJob} />}
 
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="overflow-hidden lg:col-span-2">
@@ -390,7 +435,7 @@ export function RunView({ id }: { id: string }) {
           <CardTitle>Results</CardTitle>
         </CardHeader>
         <CardContent>
-          <ResultsTable runId={run.id} places={list} statuses={statuses} onStatusChange={onStatusChange} live={running} />
+          <ResultsTable runId={run.id} places={list} statuses={statuses} onStatusChange={onStatusChange} live={running} scanning={running || (jobRunning && run.job?.kind === "scan")} />
         </CardContent>
       </Card>
     </div>

@@ -50,6 +50,17 @@ export const config = {
 export const USER_AGENT =
   "TECH24AgencyFinder/1.0 (+business contact research; respects robots.txt)";
 
+/** Token matched against robots.txt rules (we still honour robots.txt). */
+export const BOT_TOKEN = "TECH24AgencyFinder";
+
+/** Real-browser headers for website scans: many agency sites block unknown user agents. */
+export const BROWSER_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-MY,en-GB;q=0.9,en;q=0.8,ms;q=0.7",
+};
+
 export function currentMonthKey(d = new Date()) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }

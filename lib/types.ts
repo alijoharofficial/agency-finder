@@ -29,6 +29,35 @@ export interface Socials {
 
 export type ScanState = "pending" | "done" | "skipped" | "failed" | "blocked";
 
+/** Company email formats we can infer and apply. */
+export const EMAIL_PATTERNS = ["{first}", "{first}.{last}", "{f}{last}", "{first}{l}", "{first}_{last}", "{first}{last}", "{f}.{last}", "{last}"] as const;
+export type EmailPattern = (typeof EMAIL_PATTERNS)[number];
+
+/** A person named on the company's own website (team / about pages). */
+export interface Person {
+  name: string;
+  title: string;
+  email?: string;
+  source: "website";
+}
+
+/** What the website scan learned beyond emails. */
+export interface SiteInfo {
+  /** Pages actually fetched (URLs). */
+  pagesChecked: string[];
+  /** HTTP status of the homepage (or the last attempt when it failed). */
+  httpStatus?: number;
+  finalUrl?: string;
+  /** Why no email was found ("no email on site", "blocked 403", "timeout", "contact form only", …). */
+  reason?: string;
+  agencyKeywords?: boolean;
+  hiring?: boolean;
+  contactForm?: boolean;
+  /** Company email format inferred from personal emails on the site. */
+  pattern?: EmailPattern;
+  scannedAt?: number;
+}
+
 export interface Agency {
   placeId: string;
   name: string;
@@ -48,6 +77,8 @@ export interface Agency {
   socials: Socials;
   scan: ScanState;
   scanNote?: string;
+  people?: Person[];
+  site?: SiteInfo;
 }
 
 export const STAGES = ["grid", "searching", "cleaning", "scanning", "checking", "done"] as const;
@@ -101,6 +132,52 @@ export interface RunCounts {
   emails: number;
 }
 
+export type JobKind = "scan" | "enrich";
+export type JobStatus = "running" | "done" | "stopped" | "error";
+
+export interface JobStats {
+  /** Sites scanned / agencies enriched in this job */
+  processed: number;
+  emailsFound: number;
+  sitesWithEmail: number;
+  peopleFound: number;
+  decisionMakers: number;
+  verified: number;
+  likely: number;
+  guesses: number;
+  generic: number;
+  credits: Partial<Record<"hunter" | "snov" | "serper", number>>;
+}
+
+/** A follow-up job on a finished run (website email scan or decision-maker enrichment). */
+export interface JobSummary {
+  kind: JobKind;
+  status: JobStatus;
+  total: number;
+  done: number;
+  startedAt: number;
+  finishedAt?: number;
+  stats: JobStats;
+  error?: string;
+}
+
+export interface Job extends JobSummary {
+  queue: string[];
+}
+
+export const emptyJobStats = (): JobStats => ({
+  processed: 0,
+  emailsFound: 0,
+  sitesWithEmail: 0,
+  peopleFound: 0,
+  decisionMakers: 0,
+  verified: 0,
+  likely: 0,
+  guesses: 0,
+  generic: 0,
+  credits: {},
+});
+
 export interface RunSummary {
   id: string;
   createdAt: number;
@@ -118,6 +195,7 @@ export interface RunSummary {
   progress: { tasksDone: number; tasksTotal: number; scanDone: number; scanTotal: number; mxDone: number; mxTotal: number };
   log: { at: number; msg: string; level?: "info" | "warn" | "error" }[];
   error?: string;
+  job?: JobSummary;
 }
 
 export interface Run extends RunSummary {
@@ -137,6 +215,7 @@ export interface Run extends RunSummary {
   cleanRemoved?: number;
   /** [placeId, reviewCount] of places to scan, collected while cleaning. */
   scanCandidates?: [string, number][];
+  job?: Job;
 }
 
 export function toSummary(run: Run): RunSummary {
@@ -156,6 +235,20 @@ export function toSummary(run: Run): RunSummary {
     progress: run.progress,
     log: run.log,
     error: run.error,
+    job: run.job ? jobSummary(run.job) : undefined,
+  };
+}
+
+export function jobSummary(job: Job): JobSummary {
+  return {
+    kind: job.kind,
+    status: job.status,
+    total: job.total,
+    done: job.done,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    stats: job.stats,
+    error: job.error,
   };
 }
 

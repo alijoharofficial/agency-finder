@@ -1,16 +1,19 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { config, currentMonthKey } from "@/lib/config";
-import { checkMx } from "@/lib/crawler/mx";
-import { classifyEmail, sortEmails } from "@/lib/crawler/extract";
-import { mapLimit, scanWebsite } from "@/lib/crawler/scan";
-import { demoMx, demoRawPlaces, demoScan, DEMO_COUNT } from "@/lib/places/demo";
+import { mapLimit } from "@/lib/crawler/scan";
+import { demoRawPlaces, DEMO_COUNT } from "@/lib/places/demo";
 import { generateGrid, milesToKm } from "@/lib/places/geo";
 import { PlacesApiError, searchText } from "@/lib/places/google";
 import { getStore } from "@/lib/storage";
 import type { Agency, Run, RunParams, RunSummary, SearchTask } from "@/lib/types";
 import { toSummary } from "@/lib/types";
 import { dedupePlaces, dropReason, toAgency, type RawPlace } from "./clean";
+import { notFound, RunError } from "./errors";
+import { stepJob } from "./jobs";
+
+export { notFound, RunError } from "./errors";
+import { applyMx, log, scanAgency } from "./shared";
 
 const SEARCH_BATCH = 10;
 const SEARCH_CONCURRENCY = 4;
@@ -20,21 +23,6 @@ const SCAN_CONCURRENCY = 5;
 const CLEAN_BATCH = 100;
 const STEP_BUDGET_MS = 40_000;
 const LOCK_TTL_S = 75;
-
-/** "Run not found", with the likely cause when runs live in per-instance memory. */
-export function notFound(): RunError {
-  const hint =
-    getStore().kind === "memory"
-      ? " Without Upstash Redis, runs are kept in one server instance's memory and another instance can't see them — connect Upstash Redis (see Settings)."
-      : "";
-  return new RunError(`Run not found.${hint}`, 404);
-}
-
-export class RunError extends Error {
-  constructor(message: string, public status = 400) {
-    super(message);
-  }
-}
 
 class CapReached extends Error {
   constructor(public kind: "run" | "month") {
@@ -76,10 +64,6 @@ const emptyCounts = () => ({
   emails: 0,
 });
 
-function log(run: Run, msg: string, level: "info" | "warn" | "error" = "info") {
-  run.log.push({ at: Date.now(), msg, level });
-  if (run.log.length > 60) run.log.splice(0, run.log.length - 60);
-}
 
 /** Create a run after checking the request estimate against the hard caps. */
 export async function createRun(params: RunParams): Promise<Run> {
@@ -164,6 +148,16 @@ export async function stepRun(id: string): Promise<StepResult> {
     const run = await store.getRun(id);
     if (!run) throw notFound();
     if (run.status !== "running") {
+      if (run.job?.status === "running") {
+        const r = await stepJob(run, started + STEP_BUDGET_MS);
+        await store.saveRun(run);
+        const j = run.job;
+        console.log(
+          `[job] run=${id} kind=${j.kind} status=${j.status} batch=${r.places.length} done=${j.done}/${j.total} ` +
+            `emails=${j.stats.emailsFound} dm=${j.stats.decisionMakers} verified=${j.stats.verified} credits=${JSON.stringify(j.stats.credits)} durationMs=${Date.now() - started}`,
+        );
+        return { run: toSummary(run), ...r };
+      }
       console.log(`[step] run=${id} stage=${run.stage} status=${run.status} nothing to do`);
       return { run: toSummary(run), places: [] };
     }
@@ -454,32 +448,6 @@ async function stepClean(run: Run): Promise<Omit<StepResult, "run">> {
   return { places: keep, removed };
 }
 
-/** Scan one agency's website (demo data in demo mode). */
-async function scanAgency(run: Run, p: Agency): Promise<Agency> {
-  if (!p.website) return { ...p, scan: "skipped", scanNote: "No website" };
-  if (run.demo) {
-    await new Promise((r) => setTimeout(r, 150 + Math.random() * 250));
-    const d = demoScan(p.placeId);
-    const emails = sortEmails(d.emails.map((e) => ({ ...e, type: classifyEmail(e.address, p.website) })));
-    return { ...p, emails, socials: { ...p.socials, ...d.socials }, scan: "done", scanNote: emails.length ? undefined : "No email on site" };
-  }
-  const r = await scanWebsite(p.website);
-  return { ...p, emails: r.emails, socials: { ...p.socials, ...r.socials }, scan: r.state, scanNote: r.note };
-}
-
-/** MX-check every new email domain in these places (cached per run) and stamp the results. */
-async function applyMx(run: Run, places: Agency[]) {
-  const domains = new Set<string>();
-  for (const p of places) for (const e of p.emails) {
-    const d = e.address.split("@")[1];
-    if (d && !(d in run.mx)) domains.add(d);
-  }
-  const list = [...domains];
-  const results = await mapLimit(list, 10, async (d) => (run.demo ? demoMx(d) : await checkMx(d)));
-  list.forEach((d, i) => (run.mx[d] = results[i]));
-  for (const p of places) p.emails = p.emails.map((e) => ({ ...e, mxValid: run.mx[e.address.split("@")[1]] ?? null }));
-}
-
 async function stepScan(run: Run): Promise<Omit<StepResult, "run">> {
   const store = getStore();
   const ids = run.scanQueue.slice(run.scanCursor, run.scanCursor + SCAN_BATCH);
@@ -514,7 +482,12 @@ export async function stopRun(id: string): Promise<RunSummary> {
   const store = getStore();
   const run = await store.getRun(id);
   if (!run) throw notFound();
-  if (run.status === "running") {
+  if (run.job?.status === "running") {
+    run.job.status = "stopped";
+    run.job.finishedAt = Date.now();
+    log(run, `${run.job.kind === "scan" ? "Email scan" : "Enrichment"} stopped by user after ${run.job.done} of ${run.job.total}.`, "warn");
+    await store.saveRun(run);
+  } else if (run.status === "running") {
     const places = await store.getPlaces(id);
     await store.addKnown(places.map((p) => p.placeId));
     run.counts.kept = places.length;

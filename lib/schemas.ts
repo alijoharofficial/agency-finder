@@ -37,3 +37,8 @@ export const exportQuerySchema = z.object({
     .optional()
     .transform((v) => (v ? v.split(",").filter(Boolean).slice(0, 5000) : undefined)),
 });
+
+export const startJobSchema = z.object({
+  kind: z.enum(["scan", "enrich"]),
+  limit: z.number().int().min(1).max(500).optional(),
+});

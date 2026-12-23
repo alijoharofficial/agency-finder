@@ -1,6 +1,6 @@
 import { offsetKm } from "@/lib/places/geo";
 import type { RawPlace } from "@/lib/pipeline/clean";
-import type { EmailInfo, LatLng, Socials } from "@/lib/types";
+import type { EmailInfo, LatLng, Person, SiteInfo, Socials } from "@/lib/types";
 
 /**
  * Fictional Kuala Lumpur agencies for demo mode (no API key).
@@ -20,6 +20,20 @@ interface DemoAgency {
   socials: (keyof Socials)[];
   closed?: boolean;
 }
+
+/** Fictional people on demo "team pages": [name, title, personal email local part?] */
+const DEMO_PEOPLE: Record<string, [string, string, string?][]> = {
+  brightpixel: [["Aisyah Rahman", "Founder & CEO", "aisyah.rahman"], ["Jason Ong", "Head of Performance", "jason.ong"]],
+  nadisocial: [["Daniel Lim", "Managing Director"]],
+  rimbamedia: [["Arif Ismail", "Director"]],
+  growthkl: [["Kavitha Nair", "Head of Growth", "kavitha"]],
+  keris: [["Faizal Hassan", "Co-founder", "faizal.hassan"], ["Wei Jie Tan", "Head of Digital"]],
+  tigabrand: [["Mei Ling Tan", "Creative Director"]],
+  kopiandclicks: [["Hafiz Kamal", "Founder"]],
+  datamatik: [["Priya Menon", "CEO"]],
+};
+const DEMO_FORM_ONLY = new Set(["lanternad", "viralbudaya", "mamakmedia"]);
+const DEMO_HIRING = new Set(["nadisocial", "brightpixel", "keris", "growthkl", "kopiandclicks"]);
 
 const D: DemoAgency[] = [
   { slug: "brightpixel", name: "BrightPixel Digital", area: "Jalan Ampang, KLCC", dx: 0.8, dy: 0.4, rating: 4.9, reviews: 212, website: true, emails: [{ local: "hello" }, { local: "projects" }], socials: ["linkedin", "facebook", "instagram"] },
@@ -75,17 +89,43 @@ export function isDemoPlace(placeId: string) {
   return placeId.startsWith("demo_");
 }
 
-export function demoScan(placeId: string): { emails: Omit<EmailInfo, "type">[]; socials: Socials } {
+export function demoScan(placeId: string): { emails: Omit<EmailInfo, "type">[]; socials: Socials; people: Person[]; site: SiteInfo } {
   const a = D.find((x) => `demo_${x.slug}` === placeId);
-  if (!a) return { emails: [], socials: {} };
+  if (!a) return { emails: [], socials: {}, people: [], site: { pagesChecked: [], reason: "no email on site" } };
   const socials: Socials = {};
   for (const s of a.socials) {
     socials[s] =
       s === "linkedin" ? `https://www.linkedin.com/company/${a.slug}-demo` : `https://www.${s}.com/${a.slug}.demo`;
   }
+  const domain = `${a.slug}.demo`;
+  const people: Person[] = (DEMO_PEOPLE[a.slug] ?? []).map(([name, title, local]) => ({
+    name,
+    title,
+    email: local ? `${local}@${domain}` : undefined,
+    source: "website",
+  }));
+  const emails = [
+    ...a.emails.map((e) => ({ address: `${e.local}@${e.domain ?? domain}`, mxValid: null })),
+    ...people.filter((p) => p.email).map((p) => ({ address: p.email!, mxValid: null })),
+  ];
+  const site = `https://www.${domain}`;
+  const reason = emails.length ? undefined : DEMO_FORM_ONLY.has(a.slug) ? "contact form only" : "no email on site";
+  const personal = people.find((p) => p.email);
   return {
-    emails: a.emails.map((e) => ({ address: `${e.local}@${e.domain ?? `${a.slug}.demo`}`, mxValid: null })),
+    emails,
     socials,
+    people,
+    site: {
+      pagesChecked: [`${site}/`, `${site}/contact`, `${site}/about`, ...(people.length ? [`${site}/our-team`] : [])],
+      httpStatus: 200,
+      finalUrl: `${site}/`,
+      reason,
+      agencyKeywords: true,
+      hiring: DEMO_HIRING.has(a.slug),
+      contactForm: DEMO_FORM_ONLY.has(a.slug) || a.emails.length > 0,
+      pattern: personal ? (personal.email!.includes(".") ? "{first}.{last}" : "{first}") : undefined,
+      scannedAt: Date.now(),
+    },
   };
 }
 

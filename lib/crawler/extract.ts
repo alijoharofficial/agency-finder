@@ -29,6 +29,7 @@ export function deobfuscate(s: string): string {
   return s
     .replace(/\s*[\[\(\{<]\s*(?:at|@)\s*[\]\)\}>]\s*/gi, "@")
     .replace(/\s*[\[\(\{<]\s*(?:dot|\.)\s*[\]\)\}>]\s*/gi, ".")
+    .replace(/([a-z0-9._%+-]+)%40([a-z0-9-]+\.[a-z]{2,})/gi, "$1@$2")
     .replace(/([a-z0-9._%+-]+)\s+(?:AT|at)\s+([a-z0-9-]+(?:\s+(?:DOT|dot)\s+[a-z0-9-]+)+)\b/g, (_m, user: string, rest: string) =>
       `${user}@${rest.replace(/\s+(?:DOT|dot)\s+/g, ".")}`,
     );
@@ -43,13 +44,55 @@ export function decodeCfEmail(hex: string): string | null {
   return out.includes("@") ? out : null;
 }
 
-/** Find all candidate emails in an HTML string (text, mailto: links, obfuscation, Cloudflare). */
+/** Every "email" value inside JSON-LD blocks (schema.org Organization / Person / ContactPoint …). */
+export function jsonLdEmails(html: string): string[] {
+  const out: string[] = [];
+  for (const block of jsonLdBlocks(html)) {
+    walkJson(block, (key, value) => {
+      if (key.toLowerCase() === "email" && typeof value === "string") out.push(value.replace(/^mailto:/i, ""));
+    });
+  }
+  return out;
+}
+
+/** Parsed <script type="application/ld+json"> blocks (invalid JSON is skipped). */
+export function jsonLdBlocks(html: string): unknown[] {
+  const out: unknown[] = [];
+  for (const m of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      out.push(JSON.parse(m[1].trim()));
+    } catch {
+      /* ignore broken JSON-LD */
+    }
+  }
+  return out;
+}
+
+function walkJson(v: unknown, fn: (key: string, value: unknown, parent: Record<string, unknown>) => void, depth = 0) {
+  if (depth > 12 || v === null || typeof v !== "object") return;
+  if (Array.isArray(v)) {
+    for (const x of v) walkJson(x, fn, depth + 1);
+    return;
+  }
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    fn(k, val, v as Record<string, unknown>);
+    walkJson(val, fn, depth + 1);
+  }
+}
+
+/** Find all candidate emails in an HTML string (text, mailto: links, obfuscation, Cloudflare, JSON-LD, meta tags). */
 export function extractEmails(html: string): string[] {
   const found = new Set<string>();
   const add = (raw: string) => {
-    const cleaned = raw.trim().toLowerCase().replace(/^mailto:/, "").replace(/[.,;:]+$/, "");
+    const cleaned = raw.trim().toLowerCase().replace(/^mailto:/, "").replace(/^[.,;:]+|[.,;:]+$/g, "");
     if (cleaned) found.add(cleaned);
   };
+
+  // JSON-LD "email" fields and <meta content="…@…"> (e.g. og:email, contact meta)
+  for (const e of jsonLdEmails(html)) for (const m of decodeHtmlEntities(e).matchAll(EMAIL_RE)) add(m[0]);
+  for (const m of html.matchAll(/<meta\b[^>]*content\s*=\s*(["'])(.*?)\1[^>]*>/gi)) {
+    for (const e of deobfuscate(decodeHtmlEntities(m[2])).matchAll(EMAIL_RE)) add(e[0]);
+  }
 
   // mailto: links (may be URL-encoded and carry ?subject=)
   for (const m of html.matchAll(/mailto:([^"'?>\s]+)/gi)) {
@@ -79,8 +122,8 @@ export function extractEmails(html: string): string[] {
   const text = deobfuscate(decodeHtmlEntities(stripTags(html)));
   for (const m of text.matchAll(EMAIL_RE)) add(m[0]);
 
-  // Raw HTML too (catches addresses in attributes / JSON-LD)
-  for (const m of decodeHtmlEntities(html).matchAll(EMAIL_RE)) add(m[0]);
+  // Raw HTML too (catches addresses in attributes / JSON-LD), with URL-encoded "@" (%40) decoded
+  for (const m of decodeHtmlEntities(html).replace(/%40/gi, "@").matchAll(EMAIL_RE)) add(m[0]);
 
   return [...found].filter((e) => !isJunkEmail(e));
 }
@@ -100,10 +143,13 @@ const JUNK_DOMAINS = [
   "wordpress.org", "w3.org", "schema.org", "cloudflare.com", "mailchimp.com", "sendgrid.net",
   "hubspot.com", "shopify.com", "webflow.io", "elementor.com", "wpengine.com", "hostinger.com",
   "jquery.com", "github.com", "gravatar.com", "googleusercontent.com", "sentry.zendesk.com",
-  "u.uptimerobot.com", "localhost",
+  "u.uptimerobot.com", "localhost", "sample.com", "mail.example", "yoursite.com", "yourwebsite.com",
+  "domain.my", "company.my", "email.my", "xyz.com", "abc.com", "placeholder.com", "acme.com",
+  "wix-sentry.com", "parastorage.com", "wixstatic.com", "sentry.wixpress.com", "zendesk.com",
+  "freshdesk.com", "intercom.io", "intercom-mail.com", "mailgun.org", "amazonses.com", "smtp.com",
 ];
 
-const JUNK_LOCAL = /^(?:name|your(?:name|email)?|email|user(?:name)?|someone|john\.?doe|jane\.?doe|test|example|abc|xxx|noreply|no-reply|donotreply|do-not-reply)$/i;
+const JUNK_LOCAL = /^(?:name|your(?:name|email|\.?name|\.?email)?|email|e-?mail|user(?:name)?|someone|john\.?doe|jane\.?doe|test|testing|example|sample|abc|xxx+|placeholder|firstname\.?lastname|first\.?last|noreply|no-reply|donotreply|do-not-reply|bounce|bounces|mailer-daemon|postmaster|wordpress|webmaster|privacy-policy)$/i;
 
 const ASSET_TLD = /\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff?|css|js|mjs|json|woff2?|ttf|eot|mp4|webm|mp3|pdf|zip)$/i;
 
@@ -119,6 +165,8 @@ export function isJunkEmail(email: string): boolean {
   if (/@\d+x\./.test(e) || /(?:^|[._-])\d+x$/.test(local)) return true;
   if (JUNK_LOCAL.test(local)) return true;
   if (/^[0-9a-f]{16,}$/i.test(local)) return true; // Sentry DSN keys / hashes
+  if (/^[0-9a-f-]{24,}$/i.test(local)) return true; // UUID-like ids
+  if (/^\d+$/.test(local) && local.length > 8) return true; // long numeric ids
   if (/\.\./.test(e) || local.startsWith(".") || local.endsWith(".")) return true;
   if (/^\d+(?:\.\d+)*$/.test(domain.split(".").slice(0, -1).join("."))) return true; // version strings like 1.2.3@
   if (JUNK_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) return true;
@@ -247,4 +295,57 @@ export function extractSocials(links: LinkInfo[]): Socials {
     }
   }
   return s;
+}
+
+
+/** Inbox names that belong to a role, not a person. */
+const GENERIC_LOCAL = /^(?:info|hello|hi|hey|contact|contactus|enquir(?:y|ies)|inquir(?:y|ies)|admin|administrator|sales|marketing|support|help|helpdesk|service|services|cs|customer(?:care|service)?|office|team|studio|general|business|biz|partners?|partnership|media|press|pr|hr|careers?|jobs|recruit(?:ment|ing)?|hiring|billing|accounts?|finance|invoice|ops|operations|projects?|digital|ads|social|creative|design|seo|growth|talk|letstalk|connect|mail|email|web|website|booking|bookings|reservations?|order|orders|feedback|legal|compliance|privacy|admission|hq|main|reception|newbiz|newbusiness|agency|kerjaya|pertanyaan|hubungi|urusan)\d*$/i;
+
+export function isGenericEmail(email: string): boolean {
+  const local = email.slice(0, email.lastIndexOf("@")).toLowerCase();
+  return GENERIC_LOCAL.test(local) || /^(?:info|hello|contact|sales|admin|enquiry|support)[._-]/.test(local);
+}
+
+/** Generic inbox preference for outreach: hello@/contact@ beat info@/admin@. */
+export function genericRank(email: string): number {
+  const local = email.slice(0, email.lastIndexOf("@")).toLowerCase();
+  const order = ["hello", "hi", "contact", "enquiry", "enquiries", "inquiry", "talk", "letstalk", "newbiz", "business", "partners", "partnership", "marketing", "sales", "team", "studio", "info", "general", "office", "admin", "support"];
+  const i = order.indexOf(local);
+  return i === -1 ? order.length : i;
+}
+
+/** Plain-ish text of a page with block boundaries kept as newlines. */
+export function htmlToLines(html: string): string[] {
+  const text = decodeHtmlEntities(
+    html
+      .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/?(?:p|div|li|ul|ol|h[1-6]|section|article|header|footer|figure|figcaption|td|tr|th|table|span|a|strong|b|em|small|dt|dd|label|button)\b[^>]*>/gi, "\n")
+      .replace(/<[^>]+>/g, " "),
+  );
+  return text
+    .split(/\n+/)
+    .map((l) => l.replace(/[\s\u00a0]+/g, " ").trim())
+    .filter(Boolean);
+}
+
+export interface SiteSignals {
+  agencyKeywords: boolean;
+  hiring: boolean;
+  contactForm: boolean;
+}
+
+const AGENCY_WORDS = /\b(?:digital marketing|performance marketing|social media|seo|search engine optimi[sz]ation|sem|ppc|google ads|facebook ads|meta ads|tiktok ads|paid (?:media|ads|social)|ads? management|advertising|branding|content marketing|influencer|marketing agency|pemasaran digital|pengiklanan)\b/i;
+const HIRING_WORDS = /\b(?:careers?|we(?:'|’)?re hiring|join (?:our|the) team|vacanc(?:y|ies)|job openings?|open positions?|kerjaya|jawatan kosong)\b/i;
+const FORM_HINT = /wpcf7|wpforms|gform_wrapper|elementor-form|hs-form|hbspt\.forms|jotform|typeform|formspree|ninja-forms|fluentform|forminator|contact-form/i;
+
+/** Signals used by the lead score: agency services mentioned, hiring/careers, contact form present. */
+export function detectSignals(html: string, links: LinkInfo[]): SiteSignals {
+  const text = htmlToLines(html).join(" ");
+  const hasForm = /<form\b[\s\S]*?<\/form>/i.test(html) && /<(?:textarea|input[^>]+type=["']?email)/i.test(html);
+  return {
+    agencyKeywords: AGENCY_WORDS.test(text),
+    hiring: HIRING_WORDS.test(text) || links.some((l) => /\/(?:careers?|jobs|hiring|join-us|kerjaya)\b/i.test(l.href) || /^(?:careers?|jobs|we'?re hiring|join us)$/i.test(l.text)),
+    contactForm: hasForm || FORM_HINT.test(html),
+  };
 }
