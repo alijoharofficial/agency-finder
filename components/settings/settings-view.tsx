@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, Database, Gauge, KeyRound, Loader2, ShieldAlert, ShieldCheck, XCircle, Zap } from "lucide-react";
+import { CheckCircle2, Coins, Database, Gauge, KeyRound, Loader2, ShieldAlert, ShieldCheck, XCircle, Zap } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/page-header";
@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { StatusResponse, TestKeyResponse } from "@/lib/api-types";
+import type { CreditsResponse, ProviderStateInfo, StatusResponse, TestKeyResponse } from "@/lib/api-types";
 import { apiFetch, useApi } from "@/lib/client";
 import { cn } from "@/lib/utils";
 
@@ -148,7 +148,121 @@ export function SettingsView() {
           </StaggerItem>
         </Stagger>
       ) : null}
+      <ProviderSection />
     </>
+  );
+}
+
+const PROVIDER_META: Record<ProviderStateInfo["provider"], { name: string; env: string; limitEnv: string; blurb: string; test: string }> = {
+  serper: {
+    name: "Serper",
+    env: "SERPER_API_KEY",
+    limitEnv: "SERPER_MONTHLY_LIMIT",
+    blurb: "Google search results for LinkedIn profiles (name, title, profile URL). LinkedIn itself is never scraped.",
+    test: "Uses 1 search.",
+  },
+  hunter: {
+    name: "Hunter",
+    env: "HUNTER_API_KEY",
+    limitEnv: "HUNTER_MONTHLY_LIMIT",
+    blurb: "Email Finder by name + domain, or one Domain Search filtered to executives in management/marketing.",
+    test: "Free account check — no credit used.",
+  },
+  snov: {
+    name: "Snov.io",
+    env: "SNOV_CLIENT_ID + SNOV_CLIENT_SECRET",
+    limitEnv: "SNOV_MONTHLY_LIMIT",
+    blurb: "Email finder by name + domain (used when Hunter didn't return a verified email).",
+    test: "Free balance check — no credit used.",
+  },
+};
+
+function ProviderSection() {
+  const { data, reload } = useApi<CreditsResponse>("/api/enrich/credits");
+  return (
+    <section className="mt-8 space-y-4" aria-labelledby="providers-heading">
+      <div>
+        <h2 id="providers-heading" className="flex items-center gap-2 text-lg font-semibold">
+          <Coins className="size-4 text-link" /> Decision-maker providers
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          All optional — enrichment works with any subset. Credits are counted per calendar month and checked before every paid call.
+          {data && !data.persistent && <span className="text-warning"> Without Upstash Redis the ledger resets when the server restarts.</span>}
+        </p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        {(data?.providers ?? []).map((p) => (
+          <ProviderCard key={p.provider} p={p} onTested={reload} />
+        ))}
+        {!data && Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-56 rounded-2xl" />)}
+      </div>
+    </section>
+  );
+}
+
+function ProviderCard({ p, onTested }: { p: ProviderStateInfo; onTested: () => void }) {
+  const meta = PROVIDER_META[p.provider];
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<TestKeyResponse | null>(null);
+  const pct = p.limit ? Math.min(100, (100 * p.used) / p.limit) : 0;
+
+  async function test() {
+    setTesting(true);
+    try {
+      const r = await apiFetch<TestKeyResponse>("/api/settings/test-provider", { method: "POST", body: JSON.stringify({ provider: p.provider }) });
+      setResult(r);
+      if (r.ok) toast.success(r.message);
+      else toast.error(r.message);
+      onTested();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <Card className="h-full">
+      <CardHeader>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>{meta.name}</CardTitle>
+          {p.unavailable ? (
+            <Badge variant="danger">
+              <XCircle /> Unavailable this month
+            </Badge>
+          ) : (
+            <StatusPill ok={p.configured} okText="Connected" badText="Not connected" warn />
+          )}
+        </div>
+        <CardDescription>{meta.blurb}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="space-y-1.5">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>
+              Credits used in {p.month}: <strong className="text-foreground tabular-nums">{p.used}</strong> / {p.limit}
+            </span>
+            <span className="tabular-nums">{p.left} left</span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-muted">
+            <div className={cn("h-full rounded-full", pct >= 90 ? "bg-danger" : "bg-gradient-to-r from-brand-accent to-brand-accent-2")} style={{ width: `${pct}%` }} />
+          </div>
+          <p className="font-mono text-[11px] text-muted-foreground">
+            {meta.env} · {meta.limitEnv}={p.limit}
+          </p>
+        </div>
+        {p.unavailable && <p className="rounded-xl bg-danger/10 p-2 text-xs text-danger">{p.unavailable.reason}</p>}
+        <Button onClick={test} disabled={testing || !p.configured} variant="outline" size="sm">
+          {testing ? <Loader2 className="animate-spin" /> : <Zap />} Test
+        </Button>
+        <p className="text-xs text-muted-foreground">{meta.test}</p>
+        {result && (
+          <p role="status" className={cn("rounded-xl p-2 text-xs", result.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger")}>
+            {result.message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

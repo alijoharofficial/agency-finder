@@ -4,7 +4,7 @@ import type { EmailPattern, Person } from "@/lib/types";
 import { EMAIL_PATTERNS } from "@/lib/types";
 import { htmlToLines, isGenericEmail, jsonLdBlocks } from "./extract";
 
-const TITLE_RE =
+export const TITLE_RE =
   /\b(?:co[- ]?founder|founder|owner|ceo|chief [a-z]+ officer|c[eomft]o|managing director|managing partner|executive director|director|general manager|head of [a-z&/ ]{3,30}|partner|principal|president|vice president|vp of [a-z ]+|country manager|country head|business director|growth lead)\b/i;
 
 /**

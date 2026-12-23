@@ -54,3 +54,20 @@ export interface ApiErrorBody {
   ok: false;
   error: string;
 }
+
+export interface ProviderStateInfo {
+  provider: "hunter" | "snov" | "serper";
+  configured: boolean;
+  month: string;
+  used: number;
+  limit: number;
+  left: number;
+  unavailable?: { reason: string; at: number };
+}
+
+export interface CreditsResponse {
+  ok: true;
+  providers: ProviderStateInfo[];
+  /** false = in-memory store: the ledger resets on restart (connect Upstash Redis). */
+  persistent: boolean;
+}

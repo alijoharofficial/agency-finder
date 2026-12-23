@@ -110,9 +110,10 @@ export function useApi<T>(url: string | null) {
   return { data, error, loading, reload, setData };
 }
 
-export function downloadUrl(runId: string, format: "xlsx" | "csv", opts: { onlyEmail?: boolean; ids?: string[] } = {}) {
+export function downloadUrl(runId: string, format: "xlsx" | "csv", opts: { onlyEmail?: boolean; verifiedOnly?: boolean; ids?: string[] } = {}) {
   const q = new URLSearchParams({ format });
   if (opts.onlyEmail) q.set("onlyEmail", "1");
+  if (opts.verifiedOnly) q.set("verifiedOnly", "1");
   if (opts.ids?.length) q.set("ids", opts.ids.join(","));
   return `/api/runs/${runId}/export?${q}`;
 }

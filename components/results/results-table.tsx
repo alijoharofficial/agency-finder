@@ -26,11 +26,12 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { defaultSort } from "@/lib/pipeline/clean";
 import { downloadUrl } from "@/lib/client";
-import type { Agency, EmailInfo, EmailType, LeadStatus } from "@/lib/types";
+import { leadScore } from "@/lib/enrich/score";
+import type { Agency, DmEmailStatus, EmailInfo, EmailType, LeadStatus } from "@/lib/types";
 import { LEAD_STATUS_LABEL, LEAD_STATUSES } from "@/lib/types";
 import { cn, hostname } from "@/lib/utils";
 
-type SortKey = "default" | "name" | "distance" | "rating" | "reviews";
+type SortKey = "default" | "name" | "distance" | "rating" | "reviews" | "score";
 type SortDir = "asc" | "desc";
 
 const PAGE = 100;
@@ -60,6 +61,10 @@ export function ResultsTable({
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "default", dir: "asc" });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [onlyEmailExport, setOnlyEmailExport] = useState(false);
+  const [verifiedExport, setVerifiedExport] = useState(false);
+  const [hasDmEmail, setHasDmEmail] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [minScore, setMinScore] = useState(0);
   const [limit, setLimit] = useState(PAGE);
 
   const filtered = useMemo(() => {
@@ -70,8 +75,11 @@ export function ResultsTable({
       if (minRating && (p.rating ?? 0) < minRating) return false;
       if (maxDistance && p.distanceKm > maxDistance) return false;
       if (statusFilter !== "all" && (statuses[p.placeId] ?? "new") !== statusFilter) return false;
+      if (hasDmEmail && !p.dm?.email) return false;
+      if (verifiedOnly && p.dm?.status !== "verified") return false;
+      if (minScore && leadScore(p) < minScore) return false;
       if (q) {
-        const hay = `${p.name} ${p.address} ${p.website ?? ""} ${p.emails.map((e) => e.address).join(" ")} ${p.phone ?? ""}`.toLowerCase();
+        const hay = `${p.name} ${p.address} ${p.website ?? ""} ${p.emails.map((e) => e.address).join(" ")} ${p.phone ?? ""} ${p.dm?.name ?? ""} ${p.dm?.title ?? ""} ${p.dm?.email ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -83,14 +91,15 @@ export function ResultsTable({
       distance: (a, b) => (a.distanceKm - b.distanceKm) * dir,
       rating: (a, b) => ((a.rating ?? 0) - (b.rating ?? 0)) * dir,
       reviews: (a, b) => ((a.reviewCount ?? 0) - (b.reviewCount ?? 0)) * dir,
+      score: (a, b) => (leadScore(a) - leadScore(b)) * dir,
     };
     return out.sort(cmp[sort.key]);
-  }, [places, query, hasEmail, emailType, minRating, maxDistance, statusFilter, statuses, sort]);
+  }, [places, query, hasEmail, emailType, minRating, maxDistance, statusFilter, statuses, sort, hasDmEmail, verifiedOnly, minScore]);
 
   const visible = filtered.slice(0, limit);
   const allVisibleSelected = visible.length > 0 && visible.every((p) => selected.has(p.placeId));
   const someSelected = visible.some((p) => selected.has(p.placeId));
-  const filtersActive = Boolean(query || hasEmail || emailType !== "all" || minRating || maxDistance || statusFilter !== "all");
+  const filtersActive = Boolean(query || hasEmail || emailType !== "all" || minRating || maxDistance || statusFilter !== "all" || hasDmEmail || verifiedOnly || minScore);
 
   function toggleSort(key: SortKey) {
     setSort((s) =>
@@ -123,10 +132,13 @@ export function ResultsTable({
     setMinRating(0);
     setMaxDistance(0);
     setStatusFilter("all");
+    setHasDmEmail(false);
+    setVerifiedOnly(false);
+    setMinScore(0);
   }
 
   const selectedIds = [...selected];
-  const exportOpts = { onlyEmail: onlyEmailExport, ids: selectedIds.length ? selectedIds : undefined };
+  const exportOpts = { onlyEmail: onlyEmailExport, verifiedOnly: verifiedExport, ids: selectedIds.length ? selectedIds : undefined };
 
   return (
     <div className="space-y-4">
@@ -136,7 +148,7 @@ export function ResultsTable({
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, address, email, website…" className="pl-9" aria-label="Search results" />
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:flex">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 lg:flex">
           <Select aria-label="Email type" value={emailType} onChange={(e) => setEmailType(e.target.value as typeof emailType)} className="lg:w-40">
             <option value="all">Any email type</option>
             <option value="same-domain">Same-domain</option>
@@ -157,6 +169,14 @@ export function ResultsTable({
               </option>
             ))}
           </Select>
+          <Select aria-label="Minimum lead score" value={minScore} onChange={(e) => setMinScore(Number(e.target.value))} className="lg:w-36">
+            <option value={0}>Any lead score</option>
+            {[40, 50, 60, 70, 80].map((v) => (
+              <option key={v} value={v}>
+                Score ≥ {v}
+              </option>
+            ))}
+          </Select>
           <Select aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="lg:w-36">
             <option value="all">Any status</option>
             {LEAD_STATUSES.map((s) => (
@@ -172,6 +192,14 @@ export function ResultsTable({
         <div className="flex items-center gap-2">
           <Switch id="has-email" checked={hasEmail} onCheckedChange={setHasEmail} />
           <Label htmlFor="has-email">Has email</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Switch id="has-dm" checked={hasDmEmail} onCheckedChange={setHasDmEmail} />
+          <Label htmlFor="has-dm">Has decision-maker email</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Switch id="verified-only" checked={verifiedOnly} onCheckedChange={setVerifiedOnly} />
+          <Label htmlFor="verified-only">Verified only</Label>
         </div>
         <p className="text-sm text-muted-foreground" aria-live="polite">
           Showing <strong className="text-foreground">{filtered.length}</strong> of {places.length}
@@ -195,6 +223,12 @@ export function ResultsTable({
             <Checkbox id="only-email" checked={onlyEmailExport} onCheckedChange={(v) => setOnlyEmailExport(v === true)} />
             <Label htmlFor="only-email" className="text-sm font-normal">
               Export only rows with email
+            </Label>
+          </div>
+          <div className="flex items-center gap-2 pr-2">
+            <Checkbox id="verified-export" checked={verifiedExport} onCheckedChange={(v) => setVerifiedExport(v === true)} />
+            <Label htmlFor="verified-export" className="text-sm font-normal">
+              Verified decision-makers only
             </Label>
           </div>
           <Button asChild size="sm" variant="default">
@@ -226,7 +260,7 @@ export function ResultsTable({
         <>
           {/* Desktop / tablet table */}
           <div className="hidden overflow-x-auto rounded-2xl border bg-card md:block">
-            <table className="w-full min-w-[1400px] text-sm">
+            <table className="w-full min-w-[2300px] text-sm">
               <caption className="sr-only">Agencies found</caption>
               <thead className="sticky top-0 z-10 bg-muted/70 text-left text-xs uppercase tracking-wide text-muted-foreground backdrop-blur">
                 <tr>
@@ -244,6 +278,14 @@ export function ResultsTable({
                   <th scope="col" className="px-3 py-3 font-medium">Website</th>
                   <th scope="col" className="px-3 py-3 font-medium">Email(s)</th>
                   <th scope="col" className="px-3 py-3 font-medium">Type</th>
+                  <SortTh label="Score" k="score" sort={sort} onSort={toggleSort} className="text-right" />
+                  <th scope="col" className="px-3 py-3 font-medium">Contact name</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Title</th>
+                  <th scope="col" className="px-3 py-3 font-medium">LinkedIn</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Decision-maker email</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Email status</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Source</th>
+                  <th scope="col" className="px-3 py-3 font-medium">Generic email</th>
                   <th scope="col" className="px-3 py-3 font-medium">Social</th>
                   <SortTh label="Rating" k="rating" sort={sort} onSort={toggleSort} className="text-right" />
                   <SortTh label="Reviews" k="reviews" sort={sort} onSort={toggleSort} className="text-right" />
@@ -300,6 +342,31 @@ export function ResultsTable({
                       <td className="px-3 py-3 align-top">
                         <EmailTypeBadge emails={p.emails} />
                       </td>
+                      <td className="px-3 py-3 text-right align-top">
+                        <ScoreChip score={leadScore(p)} />
+                      </td>
+                      <td className="max-w-[180px] px-3 py-3 align-top font-medium">{p.dm?.name ?? <Dash />}</td>
+                      <td className="max-w-[180px] px-3 py-3 align-top text-muted-foreground">{p.dm?.title ?? <Dash />}</td>
+                      <td className="px-3 py-3 align-top">
+                        {p.dm?.linkedin ? (
+                          <a
+                            href={p.dm.linkedin}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="grid size-6 place-items-center rounded-md bg-[#0a66c2] text-[10px] font-bold text-white transition-transform hover:scale-110"
+                            aria-label={`LinkedIn of ${p.dm.name ?? p.name}`}
+                            title={p.dm.linkedin.includes("/company/") ? "Company page" : "Person profile"}
+                          >
+                            in
+                          </a>
+                        ) : (
+                          <Dash />
+                        )}
+                      </td>
+                      <td className="px-3 py-3 align-top">{p.dm?.email ? <CopyEmail email={p.dm.email} /> : <Dash />}</td>
+                      <td className="px-3 py-3 align-top">{p.dm ? <DmStatusBadge status={p.dm.status} title={p.dm.steps.join("\n")} /> : <Dash />}</td>
+                      <td className="px-3 py-3 align-top text-xs capitalize text-muted-foreground">{p.dm?.source ?? <Dash />}</td>
+                      <td className="px-3 py-3 align-top">{p.dm?.genericEmail ? <CopyEmail email={p.dm.genericEmail} /> : <Dash />}</td>
                       <td className="px-3 py-3 align-top">
                         <Socials p={p} />
                       </td>
@@ -346,7 +413,16 @@ export function ResultsTable({
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{p.address}</p>
                     <div className="mt-3 space-y-2">
                       <EmailList p={p} scanning={Boolean(scanning)} />
+                      {p.dm?.name && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-medium">{p.dm.name}</span>
+                          {p.dm.title && <span className="text-muted-foreground">{p.dm.title}</span>}
+                          {p.dm.email && <CopyEmail email={p.dm.email} />}
+                          <DmStatusBadge status={p.dm.status} />
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <ScoreChip score={leadScore(p)} />
                         <EmailTypeBadge emails={p.emails} />
                         {p.rating && (
                           <span className="inline-flex items-center gap-1">
@@ -469,6 +545,52 @@ function EmailList({ p, scanning }: { p: Agency; scanning: boolean }) {
       ))}
       {emails.length > 4 && <li className="px-1.5 text-xs text-muted-foreground">+{emails.length - 4} more</li>}
     </ul>
+  );
+}
+
+function CopyEmail({ email }: { email: string }) {
+  return (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(email);
+          toast.success(`Copied ${email}`);
+        } catch {
+          toast.error("Couldn't access the clipboard");
+        }
+      }}
+      className="group/email inline-flex max-w-[240px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left font-mono text-xs transition-colors hover:bg-brand-accent/10"
+      title="Click to copy"
+    >
+      <span className="truncate">{email}</span>
+      <Copy className="size-3 shrink-0 opacity-0 transition-opacity group-hover/email:opacity-100" aria-hidden />
+    </button>
+  );
+}
+
+const DM_STATUS: Record<DmEmailStatus, { label: string; variant: "success" | "accent" | "warning" | "outline" | "danger" }> = {
+  verified: { label: "Verified", variant: "success" },
+  likely: { label: "Likely", variant: "accent" },
+  unverified_guess: { label: "Unverified guess", variant: "warning" },
+  generic: { label: "Generic", variant: "outline" },
+  none: { label: "None", variant: "danger" },
+};
+
+function DmStatusBadge({ status, title }: { status: DmEmailStatus; title?: string }) {
+  const m = DM_STATUS[status];
+  return (
+    <Badge variant={m.variant} title={title}>
+      {m.label}
+    </Badge>
+  );
+}
+
+function ScoreChip({ score }: { score: number }) {
+  const tone = score >= 70 ? "bg-success/12 text-success" : score >= 45 ? "bg-brand-accent/15 text-link" : "bg-muted text-muted-foreground";
+  return (
+    <span className={cn("inline-flex min-w-9 justify-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums", tone)} title="Lead score (0–100)">
+      {score}
+    </span>
   );
 }
 

@@ -41,6 +41,28 @@ export const config = {
   get hasRedis() {
     return Boolean(this.redisUrl && this.redisToken);
   },
+  // Decision-maker enrichment providers (all optional)
+  get hunterApiKey() {
+    return process.env.HUNTER_API_KEY?.trim() || "";
+  },
+  get snovClientId() {
+    return process.env.SNOV_CLIENT_ID?.trim() || "";
+  },
+  get snovClientSecret() {
+    return process.env.SNOV_CLIENT_SECRET?.trim() || "";
+  },
+  get serperApiKey() {
+    return process.env.SERPER_API_KEY?.trim() || "";
+  },
+  get hunterMonthlyLimit() {
+    return intEnv("HUNTER_MONTHLY_LIMIT", 50);
+  },
+  get snovMonthlyLimit() {
+    return intEnv("SNOV_MONTHLY_LIMIT", 50);
+  },
+  get serperMonthlyLimit() {
+    return intEnv("SERPER_MONTHLY_LIMIT", 300);
+  },
   /** Days to keep Google Places content for a run (place ids are kept indefinitely). */
   get placesDataTtlDays() {
     return intEnv("PLACES_DATA_TTL_DAYS", 30);

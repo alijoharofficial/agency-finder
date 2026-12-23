@@ -33,7 +33,7 @@ import { milesToKm } from "@/lib/places/geo";
 import type { Agency, JobKind, JobStatus, LeadStatus, RunSummary, Stage } from "@/lib/types";
 import { STAGE_LABEL, STAGES } from "@/lib/types";
 import { cn, formatDate } from "@/lib/utils";
-import { JobsPanel } from "./jobs-panel";
+import { EnrichPanel, JobsPanel } from "./jobs-panel";
 import { RunStatusBadge } from "./run-status-badge";
 
 const STAGE_ICON: Record<Stage, typeof Grid3x3> = {
@@ -269,6 +269,8 @@ export function RunView({ id }: { id: string }) {
   }, []);
 
   const list = useMemo(() => [...places.values()], [places]);
+  const peopleCount = useMemo(() => list.reduce((n, p) => n + (p.people?.length ?? 0), 0), [list]);
+  const eligible = useMemo(() => list.filter((p) => !p.dm || (p.dm.status !== "verified" && p.dm.status !== "likely")).length, [list]);
   const points = useMemo(
     () => list.map((p) => ({ id: p.placeId, lat: p.lat, lng: p.lng, label: p.name, hasEmail: p.emails.length > 0 })),
     [list],
@@ -402,7 +404,11 @@ export function RunView({ id }: { id: string }) {
         </CardContent>
       </Card>
 
-      {run.status !== "running" && <JobsPanel run={run} starting={starting} paused={paused} onStart={startJob} />}
+      {run.status !== "running" && (
+        <JobsPanel run={run} starting={starting} paused={paused} onStart={startJob} peopleCount={peopleCount}>
+          <EnrichPanel run={run} eligible={eligible} starting={starting} paused={paused} onStart={startJob} />
+        </JobsPanel>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="overflow-hidden lg:col-span-2">

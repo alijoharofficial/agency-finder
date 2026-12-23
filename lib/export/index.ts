@@ -1,5 +1,6 @@
 import "server-only";
 import ExcelJS from "exceljs";
+import { leadScore } from "@/lib/enrich/score";
 import type { Agency, LeadStatus, RunSummary } from "@/lib/types";
 import { LEAD_STATUS_LABEL } from "@/lib/types";
 
@@ -14,7 +15,16 @@ const COLUMNS = [
   { key: "emails", header: "Email(s)" },
   { key: "emailType", header: "Email type" },
   { key: "emailCheck", header: "Email domain check" },
-  { key: "linkedin", header: "LinkedIn" },
+  { key: "noEmailReason", header: "Why no email" },
+  { key: "leadScore", header: "Lead score" },
+  { key: "dmName", header: "Contact name" },
+  { key: "dmTitle", header: "Title" },
+  { key: "dmLinkedin", header: "Contact LinkedIn" },
+  { key: "dmEmail", header: "Decision-maker email" },
+  { key: "dmStatus", header: "Email status" },
+  { key: "dmSource", header: "Source" },
+  { key: "genericEmail", header: "Generic email" },
+  { key: "linkedin", header: "Company LinkedIn" },
   { key: "facebook", header: "Facebook" },
   { key: "instagram", header: "Instagram" },
   { key: "rating", header: "Rating" },
@@ -44,6 +54,15 @@ function toRow(a: Agency, status: LeadStatus | undefined): Row {
     emails: a.emails.map((e) => e.address).join("; "),
     emailType: primary?.type ?? "",
     emailCheck: mx,
+    noEmailReason: a.emails.length ? "" : !a.website ? "no website" : a.scan === "pending" ? "not scanned" : (a.site?.reason ?? a.scanNote ?? ""),
+    leadScore: leadScore(a),
+    dmName: a.dm?.name ?? "",
+    dmTitle: a.dm?.title ?? "",
+    dmLinkedin: a.dm?.linkedin?.includes("/in/") ? a.dm.linkedin : "",
+    dmEmail: a.dm?.email ?? "",
+    dmStatus: a.dm?.status ?? "",
+    dmSource: a.dm?.source ?? "",
+    genericEmail: a.dm?.genericEmail ?? "",
     linkedin: a.socials.linkedin ?? "",
     facebook: a.socials.facebook ?? "",
     instagram: a.socials.instagram ?? "",
@@ -88,7 +107,7 @@ export async function buildXlsx(
     });
     col.width = Math.min(60, Math.max(10, max + 2));
   });
-  for (const key of ["website", "linkedin", "facebook", "instagram", "maps"] as const) {
+  for (const key of ["website", "dmLinkedin", "linkedin", "facebook", "instagram", "maps"] as const) {
     ws.getColumn(key).eachCell({ includeEmpty: false }, (cell, rowNumber) => {
       if (rowNumber === 1 || !cell.value) return;
       const url = String(cell.value);
@@ -109,7 +128,8 @@ export async function buildXlsx(
     ["Radius", `${p.radiusMiles} miles`],
     ["Keywords", p.keywords.join(", ")],
     ["Rows", String(agencies.length)],
-    ["Source", "Google Places API (New) + public company websites"],
+    ["Source", "Google Places API (New) + public company websites (+ Serper / Hunter / Snov.io for decision-makers when connected)"],
+    ["Email status", "verified = provider-verified or published on the company site · likely = accept-all/unknown · unverified_guess = company pattern applied · generic = role inbox only"],
   ];
   rows.forEach((r) => about.addRow(r));
   about.getColumn(1).font = { bold: true };

@@ -13,6 +13,7 @@ const K = {
   usage: (month: string) => `af:usage:${month}`,
   lock: (key: string) => `af:lock:${key}`,
   rate: (key: string) => `af:rate:${key}`,
+  kv: (key: string) => `af:kv:${key}`,
 };
 
 const PLACE_CHUNK = 200;
@@ -148,6 +149,22 @@ export class RedisStore implements Store {
     const v = await this.redis.incrby(K.usage(month), n);
     // Keep counters ~13 months for history.
     if (v === n) await this.redis.expire(K.usage(month), 60 * 60 * 24 * 400);
+    return v;
+  }
+
+  async getJson<T>(key: string) {
+    const raw = await this.redis.get<string>(K.kv(key));
+    return raw ? (JSON.parse(raw) as T) : null;
+  }
+
+  async setJson(key: string, value: unknown, ttlSeconds?: number) {
+    if (ttlSeconds) await this.redis.set(K.kv(key), JSON.stringify(value), { ex: ttlSeconds });
+    else await this.redis.set(K.kv(key), JSON.stringify(value));
+  }
+
+  async incrKey(key: string, n: number, ttlSeconds?: number) {
+    const v = await this.redis.incrby(K.kv(key), n);
+    if (ttlSeconds && v === n) await this.redis.expire(K.kv(key), ttlSeconds);
     return v;
   }
 

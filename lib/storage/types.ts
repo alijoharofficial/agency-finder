@@ -34,6 +34,12 @@ export interface Store {
   /** Atomically add n and return the new total. */
   incrUsage(month: string, n: number): Promise<number>;
 
+  // Small JSON values and counters (credit ledger, provider cache)
+  getJson<T>(key: string): Promise<T | null>;
+  setJson(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
+  /** Atomically add n to a counter and return the new value. */
+  incrKey(key: string, n: number, ttlSeconds?: number): Promise<number>;
+
   // Coordination
   acquireLock(key: string, ttlSeconds: number): Promise<boolean>;
   releaseLock(key: string): Promise<void>;

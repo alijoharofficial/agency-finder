@@ -41,6 +41,32 @@ export interface Person {
   source: "website";
 }
 
+export const PROVIDERS = ["hunter", "snov", "serper"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+export type DmEmailStatus = "verified" | "likely" | "unverified_guess" | "generic" | "none";
+export type DmSource = "website" | "serper" | "hunter" | "snov" | "pattern" | "generic";
+
+/** The most relevant person at an agency, and how we reached them. */
+export interface DecisionMaker {
+  name?: string;
+  title?: string;
+  linkedin?: string;
+  email?: string;
+  status: DmEmailStatus;
+  /** Where the email (or, without one, the name) came from. */
+  source?: DmSource;
+  /** Verification status as the provider reported it (e.g. Hunter "valid", "accept_all"). */
+  providerStatus?: string;
+  mxValid?: boolean | null;
+  /** Best generic inbox (hello@ / contact@ before info@ / admin@). */
+  genericEmail?: string;
+  pattern?: EmailPattern;
+  /** One line per waterfall step, for the audit trail. */
+  steps: string[];
+  enrichedAt: number;
+}
+
 /** What the website scan learned beyond emails. */
 export interface SiteInfo {
   /** Pages actually fetched (URLs). */
@@ -79,6 +105,9 @@ export interface Agency {
   scanNote?: string;
   people?: Person[];
   site?: SiteInfo;
+  /** 0–100, used to order enrichment. */
+  leadScore?: number;
+  dm?: DecisionMaker;
 }
 
 export const STAGES = ["grid", "searching", "cleaning", "scanning", "checking", "done"] as const;

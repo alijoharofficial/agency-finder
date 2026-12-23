@@ -1,6 +1,11 @@
 "use client";
 import { motion } from "framer-motion";
-import { Globe, Loader2, MailSearch, Users } from "lucide-react";
+import { BadgeCheck, Coins, Globe, Loader2, MailQuestion, MailSearch, Sparkles, UserSearch, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { CreditsResponse, ProviderStateInfo } from "@/lib/api-types";
+import { useApi } from "@/lib/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -14,12 +19,15 @@ export function JobsPanel({
   starting,
   paused,
   onStart,
+  peopleCount,
   children,
 }: {
   run: RunSummary;
   starting: JobKind | null;
   paused: boolean;
   onStart: (kind: JobKind, limit?: number) => void;
+  /** Named people found on websites across this run's agencies. */
+  peopleCount: number;
   children?: React.ReactNode;
 }) {
   const job = run.job;
@@ -69,7 +77,7 @@ export function JobsPanel({
           <div className="grid grid-cols-3 gap-3">
             <Stat icon={Globe} label="Sites scanned" value={scanRunning ? scanJob.stats.processed : run.counts.scanned} />
             <Stat icon={MailSearch} label="Emails found" value={scanRunning ? scanJob.stats.emailsFound : run.counts.emails} tone="success" />
-            <Stat icon={Users} label="Named people" value={scanJob?.stats.peopleFound ?? 0} />
+            <Stat icon={Users} label="Named people" value={peopleCount} />
           </div>
         </CardContent>
       </Card>
@@ -88,5 +96,100 @@ export function Stat({ icon: Icon, label, value, tone }: { icon: typeof Globe; l
         {typeof value === "number" ? <AnimatedNumber value={value} /> : value}
       </p>
     </motion.div>
+  );
+}
+
+const PROVIDER_LABEL: Record<ProviderStateInfo["provider"], string> = { hunter: "Hunter", snov: "Snov", serper: "Serper" };
+
+/** "Enrich decision-makers": top-N preview with credits left, live counters. */
+export function EnrichPanel({
+  run,
+  eligible,
+  starting,
+  paused,
+  onStart,
+}: {
+  run: RunSummary;
+  eligible: number;
+  starting: JobKind | null;
+  paused: boolean;
+  onStart: (kind: JobKind, limit?: number) => void;
+}) {
+  const [limit, setLimit] = useState(25);
+  const job = run.job?.kind === "enrich" ? run.job : undefined;
+  const runningJob = job?.status === "running";
+  const busy = run.status === "running" || run.job?.status === "running";
+  const { data, reload } = useApi<CreditsResponse>("/api/enrich/credits");
+  const lastStatus = useRef(job?.status);
+  useEffect(() => {
+    if (lastStatus.current === "running" && job?.status !== "running") void reload();
+    lastStatus.current = job?.status;
+  }, [job?.status, reload]);
+
+  const n = Math.min(limit, eligible);
+  const credits = data?.providers
+    .map((p) =>
+      `${PROVIDER_LABEL[p.provider]} ${!p.configured ? "—" : p.unavailable ? "unavailable" : p.left}`,
+    )
+    .join(" · ");
+  const s = job?.stats;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <UserSearch className="size-4 text-link" /> Decision-makers
+        </CardTitle>
+        <CardDescription className="mt-1">
+          Finds the founder / CEO / director and their work email: website first, then Serper, Hunter and Snov.io free tiers, then pattern guesses.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="enrich-n" className="text-xs text-muted-foreground">
+              Top agencies by lead score
+            </Label>
+            <Input
+              id="enrich-n"
+              type="number"
+              min={1}
+              max={500}
+              value={limit}
+              onChange={(e) => setLimit(Math.max(1, Math.min(500, Number(e.target.value) || 1)))}
+              className="h-9 w-24"
+              disabled={busy}
+            />
+          </div>
+          <Button onClick={() => onStart("enrich", limit)} disabled={busy || starting !== null || n === 0}>
+            {starting === "enrich" || runningJob ? <Loader2 className="animate-spin" /> : <Sparkles />}
+            {runningJob ? "Enriching…" : "Enrich decision-makers"}
+          </Button>
+        </div>
+        <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground" aria-live="polite">
+          Will process top <strong className="text-foreground">{n}</strong> agencies · credits left: {credits ?? "loading…"}
+          {data && !data.persistent && <span className="text-warning"> · ledger not persistent without Upstash Redis</span>}
+        </p>
+        {job && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">
+                {runningJob ? (paused ? "Paused" : "Enriching…") : job.status === "done" ? "Last enrichment complete" : `Enrichment ${job.status}`}
+              </span>
+              <span className="tabular-nums">
+                <AnimatedNumber value={job.done} /> / {job.total}
+              </span>
+            </div>
+            <Progress value={job.total ? (100 * job.done) / job.total : 0} active={runningJob && !paused} label="Enrichment progress" />
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat icon={Users} label="Decision-makers" value={s?.decisionMakers ?? 0} />
+          <Stat icon={BadgeCheck} label="Verified" value={s?.verified ?? 0} tone="success" />
+          <Stat icon={MailQuestion} label="Likely / guess" value={`${s?.likely ?? 0} / ${s?.guesses ?? 0}`} />
+          <Stat icon={Coins} label="Credits used" value={Object.values(s?.credits ?? {}).reduce((a, b) => a + (b ?? 0), 0)} />
+        </div>
+      </CardContent>
+    </Card>
   );
 }

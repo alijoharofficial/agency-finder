@@ -125,6 +125,10 @@ On vercel.com, choose *Add New → Project* and import the repo. The framework p
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | for persistence | Or `KV_REST_API_URL` / `KV_REST_API_TOKEN`, which the Marketplace integration sets automatically. |
 | `FREE_MONTHLY_REQUESTS` | optional | Free allowance shown in the cost preview (default 1000). |
 | `PLACES_DATA_TTL_DAYS` | optional | Default 30. |
+| `SERPER_API_KEY` | optional | Decision-maker names/titles from Google results for LinkedIn profiles. |
+| `HUNTER_API_KEY` | optional | Hunter Email Finder / Domain Search. |
+| `SNOV_CLIENT_ID` / `SNOV_CLIENT_SECRET` | optional | Snov.io email finder (OAuth client credentials). |
+| `HUNTER_MONTHLY_LIMIT` / `SNOV_MONTHLY_LIMIT` / `SERPER_MONTHLY_LIMIT` | optional | Credits the app may spend per calendar month (defaults 50 / 50 / 300). |
 
 Redeploy after you change any of these.
 
@@ -136,9 +140,43 @@ The app works and deploys before the database is connected. In that case it uses
 
 ---
 
+## Website email scan & decision-makers
+
+On any finished run (including one that failed or was stopped), the run page has two tools.
+
+- **Scan emails** visits each agency's website in batches of 5, never calling Google.
+  - It checks the homepage, `/contact`, `/contact-us`, `/hubungi-kami`, `/about`, `/about-us`, `/team`, `/our-team` and any contact/about/team links it finds: up to 6 pages per site, 10 s each.
+  - It sends real browser headers, tries the http/https and www/non-www versions of a site, and respects robots.txt.
+  - Emails come from page text, `mailto:` links, Cloudflare email protection, JSON-LD, meta tags, and `[at]`/`(at)`/`%40` obfuscation.
+  - When no email is found, the Email column says why: *no email on site*, *contact form only*, *blocked 403*, *timeout*, and so on.
+  - The scan also records named people and their titles, personal emails, the company email pattern, and signals for the lead score.
+- **Enrich decision-makers** works through the top N agencies by **lead score**, 5 per request. It runs this waterfall and stops as soon as it finds a verified decision-maker email:
+  1. Website data: named founders/CEOs/directors, their published emails, and the inferred pattern (free).
+  2. One Serper search, but only if the website named nobody. The query is `"<agency>" (founder OR CEO OR "managing director" OR director) site:linkedin.com/in`. Only results that mention the agency are accepted, and LinkedIn itself is never fetched.
+  3. Hunter Email Finder with the person's name, or one filtered Domain Search when there's no name.
+  4. Snov.io email finder.
+  5. Pattern guess (`unverified_guess`).
+  6. Best generic inbox plus LinkedIn.
+- **How results are verified and paid for:**
+  - Every email gets an MX check. Raw SMTP checks are never attempted, because port 25 is blocked on Vercel.
+  - Credits are tracked per provider per month in Redis and checked before every paid call.
+  - A 401/402/403/429 or "not on your plan" answer disables that provider until the month ends; the run carries on with the next provider.
+  - Every lookup is cached, so the same domain or person is never paid for twice.
+- **Lead score (0–100):**
+
+  | Signal | Points |
+  | --- | --- |
+  | Working website | 20 |
+  | 10–200 reviews | 20 |
+  | Rating ≥ 4.3 | 10 |
+  | Agency keywords on the site | 20 |
+  | Careers/hiring page | 15 |
+  | Within 5 km of the run centre | 15 |
+
 ## Cost & safety notes
 
-- **Every Google request is counted**, retries included, against both caps. Runs whose estimate (cells × keywords × pages) exceeds the per-run cap or the remaining monthly cap are **blocked before they start**.
+- **Only successful Google requests count** toward both caps. Each attempt reserves a slot first, and the slot is given back if the attempt fails.
+- If Google answers **429 (quota exceeded)**, searching stops at once with no retry loop. The run keeps what it found and continues with cleaning and scanning. Runs whose estimate (cells × keywords × pages) exceeds the per-run cap or the remaining monthly cap are **blocked before they start**.
 - The field mask includes phone, website and rating, so Google bills these calls as **Text Search Enterprise**. At the time of writing, that SKU has about 1,000 free requests a month, which is why the monthly cap defaults to 900. **Check current pricing in Google's docs** and adjust `MAX_REQUESTS_PER_MONTH` and `FREE_MONTHLY_REQUESTS` to match.
 - The defaults (10 mi, 3 km cells, 8 keywords, 1 page) come to 37 × 8 = **296 requests**. To make searches cheaper, use bigger cells, fewer keywords or a smaller radius.
 - The API key lives only in server env vars and is never sent to the browser. Google is called only from Route Handlers.

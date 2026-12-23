@@ -10,6 +10,7 @@ interface MemoryState {
   usage: Map<string, number>;
   locks: Map<string, number>;
   rate: Map<string, { count: number; resetAt: number }>;
+  kv?: Map<string, { value: string; expiresAt?: number }>;
 }
 
 // Survive hot reloads in dev and reuse within a warm serverless instance.
@@ -98,6 +99,32 @@ export class MemoryStore implements Store {
     const v = (state.usage.get(month) ?? 0) + n;
     state.usage.set(month, v);
     return v;
+  }
+
+  private kvMap() {
+    return (state.kv ??= new Map());
+  }
+  private kvRead(key: string) {
+    const e = this.kvMap().get(key);
+    if (!e) return null;
+    if (e.expiresAt && e.expiresAt < Date.now()) {
+      this.kvMap().delete(key);
+      return null;
+    }
+    return e.value;
+  }
+  async getJson<T>(key: string) {
+    const v = this.kvRead(key);
+    return v === null ? null : (JSON.parse(v) as T);
+  }
+  async setJson(key: string, value: unknown, ttlSeconds?: number) {
+    this.kvMap().set(key, { value: JSON.stringify(value), expiresAt: ttlSeconds ? Date.now() + ttlSeconds * 1000 : undefined });
+  }
+  async incrKey(key: string, n: number, ttlSeconds?: number) {
+    const cur = Number(this.kvRead(key) ?? "0") + n;
+    const prev = this.kvMap().get(key);
+    this.kvMap().set(key, { value: String(cur), expiresAt: prev?.expiresAt ?? (ttlSeconds ? Date.now() + ttlSeconds * 1000 : undefined) });
+    return cur;
   }
 
   async acquireLock(key: string, ttlSeconds: number) {
