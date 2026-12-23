@@ -19,10 +19,10 @@ export const config = {
     return process.env.PORTAL_PASSWORD || "";
   },
   get maxRequestsPerRun() {
-    return intEnv("MAX_REQUESTS_PER_RUN", 300);
+    return intEnv("MAX_REQUESTS_PER_RUN", 400);
   },
   get maxRequestsPerMonth() {
-    return intEnv("MAX_REQUESTS_PER_MONTH", 900);
+    return intEnv("MAX_REQUESTS_PER_MONTH", 1000);
   },
   /**
    * Google's free monthly allowance for the SKU this app triggers

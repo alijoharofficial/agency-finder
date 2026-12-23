@@ -120,8 +120,8 @@ On vercel.com, choose *Add New → Project* and import the repo. The framework p
 | `PORTAL_PASSWORD` | yes | Your login password. |
 | `SESSION_SECRET` | yes | 32+ random characters (`openssl rand -base64 32`). |
 | `GOOGLE_PLACES_API_KEY` | for live data | Leave empty for demo mode. |
-| `MAX_REQUESTS_PER_RUN` | optional | Default 300. |
-| `MAX_REQUESTS_PER_MONTH` | optional | Default 900. |
+| `MAX_REQUESTS_PER_RUN` | optional | Default 400. |
+| `MAX_REQUESTS_PER_MONTH` | optional | Default 1000. |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | for persistence | Or `KV_REST_API_URL` / `KV_REST_API_TOKEN`, which the Marketplace integration sets automatically. |
 | `FREE_MONTHLY_REQUESTS` | optional | Free allowance shown in the cost preview (default 1000). |
 | `PLACES_DATA_TTL_DAYS` | optional | Default 30. |
@@ -177,7 +177,7 @@ On any finished run (including one that failed or was stopped), the run page has
 
 - **Only successful Google requests count** toward both caps. Each attempt reserves a slot first, and the slot is given back if the attempt fails.
 - If Google answers **429 (quota exceeded)**, searching stops at once with no retry loop. The run keeps what it found and continues with cleaning and scanning. Runs whose estimate (cells × keywords × pages) exceeds the per-run cap or the remaining monthly cap are **blocked before they start**.
-- The field mask includes phone, website and rating, so Google bills these calls as **Text Search Enterprise**. At the time of writing, that SKU has about 1,000 free requests a month, which is why the monthly cap defaults to 900. **Check current pricing in Google's docs** and adjust `MAX_REQUESTS_PER_MONTH` and `FREE_MONTHLY_REQUESTS` to match.
+- The field mask includes phone, website and rating, so Google bills these calls as **Text Search Enterprise**. At the time of writing, that SKU has about 1,000 free requests a month, which is why the monthly cap defaults to 1000 (the whole free allowance — no headroom). **Check current pricing in Google's docs** and adjust `MAX_REQUESTS_PER_MONTH` and `FREE_MONTHLY_REQUESTS` to match.
 - The defaults (10 mi, 3 km cells, 8 keywords, 1 page) come to 37 × 8 = **296 requests**. To make searches cheaper, use bigger cells, fewer keywords or a smaller radius.
 - The API key lives only in server env vars and is never sent to the browser. Google is called only from Route Handlers.
 - The monthly counter lives in Redis. Without Redis it resets when the server restarts.
