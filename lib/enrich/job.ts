@@ -31,7 +31,7 @@ export function buildEnrichQueue(_run: Run, places: Agency[], limit: number): st
  * Wrap a provider call with the rules: configured? cached? unavailable this month? credits left?
  * Refund when nothing billable came back; disable the provider for the month on fatal errors.
  */
-async function gated<T>(
+export async function gated<T>(
   provider: Provider,
   cacheKey: string,
   stats: JobStats,

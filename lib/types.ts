@@ -159,6 +159,8 @@ export interface RunCounts {
   scanned: number;
   withEmail: number;
   emails: number;
+  /** Agencies with a named decision-maker (recounted when an enrichment finishes). */
+  decisionMakers?: number;
 }
 
 export type JobKind = "scan" | "enrich";

@@ -17,6 +17,14 @@ const nextConfig: NextConfig = {
     },
   },
   poweredByHeader: false,
+  // Agency Finder moved under /agencies when the app became Resource Pitcher; old links keep working.
+  async redirects() {
+    return [
+      { source: "/search/new", destination: "/agencies/new", permanent: true },
+      { source: "/search/:id", destination: "/agencies/:id", permanent: true },
+      { source: "/history", destination: "/agencies/history", permanent: true },
+    ];
+  },
   async headers() {
     return [
       {

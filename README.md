@@ -1,15 +1,15 @@
-# TECH24 Agency Finder
+# Resource Pitcher
 
-**TECH24 Agency Finder** is a private web portal for finding marketing agencies within a chosen radius anywhere in Malaysia. It:
+**Resource Pitcher** *by TECH24* — *Find the teams that need you, and pitch yourself.*
 
-- searches the **official Google Places API (New)**,
-- visits each agency's website to find contact emails and LinkedIn, Facebook and Instagram links,
-- checks each email domain for mail servers (MX),
-- exports a clean, deduplicated lead list as **Excel (.xlsx)** or **CSV**.
+A private web portal with two tools:
+
+- **Agency Finder** finds marketing agencies within a chosen radius anywhere in Malaysia through the **official Google Places API (New)**. It scans their websites for emails and social links, checks mail servers (MX) and enriches decision-makers.
+- **Job Finder** finds companies around Kuala Lumpur that are hiring for your skills, through **JSearch** (RapidAPI). It filters jobs by area, pay and relevance, groups them by company, finds who to contact and exports a lead sheet to pitch yourself as the resource.
 
 It handles data only. There's no CRM and no email sending; you send the emails yourself from Gmail.
 
-> by TECH24 · *Connecting to the world*
+> The Vercel project, repository, environment variables and Redis keys keep their `agency-finder` names, so existing URLs, logins and saved data keep working.
 
 ---
 
@@ -18,11 +18,17 @@ It handles data only. There's no CRM and no email sending; you send the emails y
 | Page | Purpose |
 | --- | --- |
 | `/login` | Single-password sign-in (httpOnly signed cookie, 30 days, rate limited). |
-| `/` Dashboard | Totals (agencies, with email, runs, requests this month vs cap), recent runs. |
-| `/search/new` | Map centre (click or paste `3.1390, 101.6869`), radius 1–25 mi, keyword chips, options, and a **cost preview that blocks runs over the caps**. |
-| `/search/[id]` | Live run: stepper (Grid → Searching → Cleaning → Scanning websites → Checking emails → Done), progress, counters, map and a results table that fills in as data arrives. |
-| `/history` | All runs, with Excel and CSV re-download buttons. |
-| `/settings` | Status of the Places key, database and session secret; current caps and usage; a **Test API key** button. |
+| `/` Dashboard | Welcome, stats for both tools, free-tier usage bars (Google Places, Hunter, Snov.io, JSearch), recent exports and a next-steps checklist. |
+| `/agencies` | Agency Finder overview: totals and recent runs. |
+| `/agencies/new` | Map centre (click or paste `3.1390, 101.6869`), radius 1–25 mi, keyword chips, options, and a **cost preview that blocks runs over the caps**. |
+| `/agencies/[id]` | Live run: stepper (Grid → Searching → Cleaning → Scanning websites → Checking emails → Done), progress, counters, map and a results table that fills in as data arrives. |
+| `/agencies/history` | All runs, with Excel and CSV re-download buttons. |
+| `/jobs` | Job Finder: keywords, remote searches, date posted, and a request preview that **blocks runs over the JSearch monthly limit**. |
+| `/jobs/[id]` | Live search with progress, then Companies / All jobs / Filtered out (with reasons) / Activity, enrichment and exports. |
+| `/exports` | Every exported sheet from both tools. |
+| `/settings` | Status of keys, database and session; caps and usage; provider and JSearch **Test** buttons; your **Job Finder profile**. |
+
+The old `/search/new`, `/search/[id]` and `/history` links redirect permanently to their `/agencies/...` pages.
 
 **Results table:** sort, filter (has email, email type, min rating, distance, status) and search. You can select rows, click an email to copy it, and edit the status (New / Sent / Replied / Not interested), which is saved. Export everything, only the selected rows, or only rows with an email.
 
@@ -105,7 +111,7 @@ Without a Places key you're in demo mode. Without Redis, data is kept in memory 
 ### 1. Push to GitHub
 
 ```bash
-git init && git add -A && git commit -m "TECH24 Agency Finder"
+git init && git add -A && git commit -m "Resource Pitcher"
 gh repo create agency-finder --private --source=. --push
 ```
 
@@ -129,6 +135,8 @@ On vercel.com, choose *Add New → Project* and import the repo. The framework p
 | `HUNTER_API_KEY` | optional | Hunter Email Finder / Domain Search. |
 | `SNOV_CLIENT_ID` / `SNOV_CLIENT_SECRET` | optional | Snov.io email finder (OAuth client credentials). |
 | `HUNTER_MONTHLY_LIMIT` / `SNOV_MONTHLY_LIMIT` / `SERPER_MONTHLY_LIMIT` | optional | Credits the app may spend per calendar month (defaults 50 / 50 / 300). |
+| `JSEARCH_API_KEY` | for live jobs | Your RapidAPI key for JSearch. Server-side only, never logged. Leave empty for demo jobs. |
+| `JSEARCH_MONTHLY_LIMIT` | optional | JSearch requests allowed per calendar month (default 200, the free Basic plan). |
 
 Redeploy after you change any of these.
 
@@ -172,6 +180,52 @@ On any finished run (including one that failed or was stopped), the run page has
   | Agency keywords on the site | 20 |
   | Careers/hiring page | 15 |
   | Within 5 km of the run centre | 15 |
+
+## Job Finder
+
+Find companies hiring for your skills near Kuala Lumpur, then pitch yourself to them.
+
+### 1. Search (JSearch on RapidAPI)
+
+- One `GET https://jsearch.p.rapidapi.com/search` per keyword, in sequence: query `"<keyword> in Kuala Lumpur"`, `country=my`, `date_posted` (today / 3 days / week / month, default month) and **`num_pages=1` always**.
+- Plus the remote searches ("digital marketing in Malaysia", "marketing automation in Malaysia") with `work_from_home=true`.
+- The key is sent as `X-RapidAPI-Key` from the server only. It never reaches the browser and is never logged.
+- **Every request is counted** in a monthly Redis counter (`jsearch:YYYY-MM`). The form shows how many requests a run will use and "X of 200 used", and blocks a run that would pass the limit.
+- On 429 or 401/403 the run stops with a clear quota or key message and keeps what it already found.
+- Like the agency pipeline, the browser drives the run one request per call (`POST /api/jobs/runs/:id/step`), so it never hits Vercel's time limit.
+
+### 2. Filter (each removed job shows its reason in **Filtered out**)
+
+- **Location:** kept if the city/state matches your area list (KL, PJ, Subang Jaya, Shah Alam, Cyberjaya, Putrajaya, Puchong, Cheras, Kajang, Klang, Ampang, Bangsar, Mont Kiara, Damansara, Sri Petaling, Bukit Jalil, Seri Kembangan), or the job is remote in Malaysia.
+- **Pay:** converted to monthly (hour × 176, day × 22, week × 4.33, year ÷ 12). Removed if below RM 3,000; jobs without a salary are kept.
+- **Relevance:** Project Manager / Account Manager need a digital or marketing context. Construction, engineering, property, facilities and banking-sales roles are removed. Internships are removed unless your profile includes them.
+- **Score 0–100:** title match (40), skill words (30), recency (15), salary given (15).
+
+### 3. Group
+
+Duplicate `job_id`s are removed. Jobs are grouped by normalised company name (Sdn Bhd / Bhd / (M) stripped); the top-scoring job is kept and the other roles counted. Labels: **Recruiter**, **Big brand** (editable list in Settings: Shopee, Lazada, ZALORA, Grab, Astro, Maybank, CIMB, Petronas, AirAsia, Celcom, Maxis, Digi, TM) or **SME**. JSearch does not give headcount, so "500+ staff" is covered by the list.
+
+### 4. Enrich (per company, or "Enrich all SME + Recruiter")
+
+Google Places Text Search `"<company> Kuala Lumpur"` (website, phone, address, Maps link; uses the same Google caps) → website scan → Hunter Domain Search → Snov.io. Inbox order: hr@ / careers@ / jobs@ / talent@, then named people, then hello@ / info@ / contact@, then sales@ / admin@; billing@ never. Contact order: marketing leads, then HR / talent, then founder / CEO / MD. Big brands are skipped unless you enrich one yourself. Every paid call goes through the same monthly credit ledger as Agency Finder.
+
+### 5. Tiers and export
+
+| Tier | Meaning |
+| --- | --- |
+| Job A | Verified decision-maker email |
+| Job B | Unverified decision-maker, or an hr@ / careers@ inbox |
+| Job C | Only info@ (or similar) or a phone number |
+| Recruiter | Recruitment agency |
+| Big brand | Apply through the job link only |
+
+**Export .xlsx** (`resource-pitcher-jobs-YYYY-MM-DD.xlsx`): **Summary** (counts per tier and job type), **Jobs** (all kept companies by score), **Filtered out** (job, company, reason) and **Leads** with exactly these columns:
+
+`first_name, email, agency, personal_line, status, last_step, thread_id, last_sent, start_date, job_title, job_link, posted_date, job_type, work_setup, tier`
+
+`status` is Active for Job A/B and Hold otherwise; `last_step` is 0; `first_name` falls back to "<Company> team". **Emails CSV** is a one-column `email` file for verification. Both appear in the Dashboard's recent exports.
+
+Without `JSEARCH_API_KEY`, Job Finder uses about 20 made-up jobs (on `.demo` domains) so you can try the whole flow for free.
 
 ## Cost & safety notes
 

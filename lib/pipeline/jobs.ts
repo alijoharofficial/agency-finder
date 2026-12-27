@@ -72,6 +72,10 @@ export async function stepJob(run: Run, deadline: number): Promise<{ places: Age
     if (job.done >= job.total && job.status === "running") {
       job.status = "done";
       job.finishedAt = Date.now();
+      if (job.kind === "enrich") {
+        const all = await getStore().getPlaces(run.id);
+        run.counts.decisionMakers = all.filter((p) => p.dm?.name).length;
+      }
       const s = job.stats;
       log(
         run,

@@ -5,7 +5,7 @@ import { EMAIL_PATTERNS } from "@/lib/types";
 import { htmlToLines, isGenericEmail, jsonLdBlocks } from "./extract";
 
 export const TITLE_RE =
-  /\b(?:co[- ]?founder|founder|owner|ceo|chief [a-z]+ officer|c[eomft]o|managing director|managing partner|executive director|director|general manager|head of [a-z&/ ]{3,30}|partner|principal|president|vice president|vp of [a-z ]+|country manager|country head|business director|growth lead)\b/i;
+  /\b(?:co[- ]?founder|founder|owner|ceo|chief [a-z]+ officer|c[eomft]o|managing director|managing partner|executive director|director|general manager|head of [a-z&/ ]{3,30}|partner|principal|president|vice president|vp of [a-z ]+|country manager|country head|business director|growth lead|(?:digital |performance )?marketing (?:manager|director|lead)|hr manager|human resources (?:manager|director|lead)|talent acquisition(?: [a-z]+)?|recruiter|recruitment manager|people (?:&|and) culture (?:manager|lead|director))\b/i;
 
 /**
  * Seniority rank for decision-makers (lower is better). Covers Founder / Co-founder / CEO /

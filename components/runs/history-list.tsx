@@ -29,7 +29,7 @@ export function HistoryList() {
         description="Every run, with its centre, radius and counts. Re-download Excel or CSV at any time."
         actions={
           <Button asChild>
-            <Link href="/search/new">
+            <Link href="/agencies/new">
               <Plus /> New search
             </Link>
           </Button>
@@ -62,7 +62,7 @@ export function HistoryList() {
               action={
                 !q && (
                   <Button asChild>
-                    <Link href="/search/new">Start a search</Link>
+                    <Link href="/agencies/new">Start a search</Link>
                   </Button>
                 )
               }

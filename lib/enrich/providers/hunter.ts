@@ -48,9 +48,9 @@ export async function hunterEmailFinder(domain: string, name: { first: string; l
   };
 }
 
-/** Domain Search filtered to senior/executive people in management/marketing. */
-export async function hunterDomainSearch(domain: string): Promise<HunterDomainResult> {
-  const d = await call("/domain-search", { domain, seniority: "executive,senior", department: "management,marketing", limit: "10" });
+/** Domain Search filtered to senior/executive people (default departments: management, marketing). */
+export async function hunterDomainSearch(domain: string, department = "management,marketing"): Promise<HunterDomainResult> {
+  const d = await call("/domain-search", { domain, seniority: "executive,senior", department, limit: "10" });
   const emails = (d.emails as Record<string, unknown>[] | undefined) ?? [];
   const pattern = typeof d.pattern === "string" && (EMAIL_PATTERNS as readonly string[]).includes(d.pattern) ? (d.pattern as EmailPattern) : undefined;
   return {

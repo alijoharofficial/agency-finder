@@ -71,3 +71,34 @@ export interface CreditsResponse {
   /** false = in-memory store: the ledger resets on restart (connect Upstash Redis). */
   persistent: boolean;
 }
+
+export interface UsageBar {
+  service: "Google Places" | "Hunter" | "Snov.io" | "JSearch";
+  /** null = no counter stored yet ("not tracked"). */
+  used: number | null;
+  limit: number;
+  unit: string;
+  note?: string;
+  pct: number;
+}
+
+export interface ExportEntryInfo {
+  id: string;
+  tool: "agencies" | "jobs";
+  fileName: string;
+  url: string;
+  runId: string;
+  rows: number;
+  at: number;
+}
+
+export interface DashboardResponse {
+  ok: true;
+  name: string;
+  nextSteps: string[];
+  demo: { places: boolean; jsearch: boolean };
+  agencies: { saved: number; withEmail: number; decisionMakers: number; runs: number; lastRunAt: number | null };
+  jobs: { companies: number; jobA: number; jobB: number; runs: number; lastRunAt: number | null; jsearchUsed: number; jsearchLimit: number };
+  usage: UsageBar[];
+  exports: ExportEntryInfo[];
+}

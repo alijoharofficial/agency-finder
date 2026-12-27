@@ -39,6 +39,15 @@ export interface Quota {
   remainingMonth: number;
 }
 
+/** Day key in Malaysia time (Google's Places daily quota resets at midnight Pacific; this is for display). */
+export function googleDayKey(d = new Date()) {
+  return `google:day:${new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 10)}`;
+}
+
+export async function countGoogleDay(n: number) {
+  await getStore().incrKey(googleDayKey(), n, 3 * 86400);
+}
+
 export async function getQuota(): Promise<Quota> {
   const month = currentMonthKey();
   const used = await getStore().getUsage(month);
@@ -260,10 +269,12 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
         await store.incrUsage(month, -1);
         throw new CapReached("month");
       }
+      await countGoogleDay(1);
     };
     const refund = async () => {
       run.requestsUsed = Math.max(0, run.requestsUsed - 1);
       await store.incrUsage(month, -1);
+      await countGoogleDay(-1);
     };
 
     const batch = run.tasks.slice(run.taskCursor, run.taskCursor + SEARCH_BATCH);

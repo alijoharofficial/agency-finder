@@ -7,6 +7,8 @@ import { promises as dns } from "node:dns";
  * null  → lookup failed for another reason (timeout, resolver error) — treat as unknown
  */
 export async function checkMx(domain: string, timeoutMs = 5000): Promise<boolean | null> {
+  // Local testing only (sandboxes without DNS): report "unknown" instead of "no mail server".
+  if (process.env.SKIP_MX_CHECK === "1") return null;
   try {
     const records = await Promise.race([
       dns.resolveMx(domain),

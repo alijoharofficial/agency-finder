@@ -52,7 +52,7 @@ function StatCard({
   );
 }
 
-export function Dashboard() {
+export function AgencyOverview() {
   const { data, loading, error } = useApi<StatusResponse>("/api/status");
 
   return (
@@ -66,7 +66,7 @@ export function Dashboard() {
         description="Search Google Places around any point in Malaysia, scan agency websites for emails, and download a clean list."
         actions={
           <Button asChild variant="accent" size="lg">
-            <Link href="/search/new">
+            <Link href="/agencies/new">
               <Plus /> New search
             </Link>
           </Button>
@@ -117,7 +117,7 @@ export function Dashboard() {
                   <CardDescription>Open a run to see results, edit statuses and export.</CardDescription>
                 </div>
                 <Button asChild variant="ghost" size="sm">
-                  <Link href="/history">View all</Link>
+                  <Link href="/agencies/history">View all</Link>
                 </Button>
               </CardHeader>
               <CardContent>
@@ -134,7 +134,7 @@ export function Dashboard() {
                     description="Start your first search — pick a centre point, a radius and some keywords."
                     action={
                       <Button asChild>
-                        <Link href="/search/new">
+                        <Link href="/agencies/new">
                           <Search /> Start a search
                         </Link>
                       </Button>
@@ -158,7 +158,7 @@ export function Dashboard() {
                   </p>
                 </div>
                 <Button asChild variant="accent" className="mt-auto">
-                  <Link href="/search/new">
+                  <Link href="/agencies/new">
                     <Plus /> New search
                   </Link>
                 </Button>

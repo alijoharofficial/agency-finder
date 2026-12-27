@@ -20,7 +20,7 @@ export function RunRow({ run, index = 0, showDownloads = false }: { run: RunSumm
     >
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <Link href={`/search/${run.id}`} className="font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none">
+          <Link href={`/agencies/${run.id}`} className="font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none">
             {formatDate(run.createdAt)}
           </Link>
           <RunStatusBadge run={run} />

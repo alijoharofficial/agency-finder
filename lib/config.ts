@@ -70,10 +70,10 @@ export const config = {
 };
 
 export const USER_AGENT =
-  "TECH24AgencyFinder/1.0 (+business contact research; respects robots.txt)";
+  "TECH24ResourcePitcher/1.0 (+business contact research; respects robots.txt)";
 
 /** Token matched against robots.txt rules (we still honour robots.txt). */
-export const BOT_TOKEN = "TECH24AgencyFinder";
+export const BOT_TOKEN = "TECH24ResourcePitcher";
 
 /** Real-browser headers for website scans: many agency sites block unknown user agents. */
 export const BROWSER_HEADERS: Record<string, string> = {

@@ -1,4 +1,5 @@
 import { handle, jsonError } from "@/lib/api";
+import { myDate, recordExport } from "@/lib/exports-log";
 import { buildCsv, buildXlsx } from "@/lib/export";
 import { defaultSort } from "@/lib/pipeline/clean";
 import { notFound } from "@/lib/pipeline/run";
@@ -27,8 +28,11 @@ export const GET = handle(async (req: Request, ctx: RouteContext<"/api/runs/[id]
   if (q.verifiedOnly) places = places.filter((p) => p.dm?.status === "verified" && p.dm.email);
   const statuses = await store.getStatuses(places.map((p) => p.placeId));
 
-  const date = new Date(run.createdAt).toISOString().slice(0, 10);
-  const base = `tech24-agencies-${date}-${run.params.radiusMiles}mi${q.onlyEmail ? "-with-email" : ""}${q.verifiedOnly ? "-verified-dm" : ""}`;
+  const date = myDate();
+  const base = `resource-pitcher-agencies-${date}${q.onlyEmail ? "-with-email" : ""}${q.verifiedOnly ? "-verified-dm" : ""}`;
+  const url = new URL(req.url);
+  // Selection exports (ids=…) are one-offs; only whole-run exports are listed for re-download.
+  if (!q.ids) await recordExport({ tool: "agencies", fileName: `${base}.${q.format}`, url: `${url.pathname}${url.search}`, runId: id, rows: places.length });
 
   if (q.format === "csv") {
     return new Response(buildCsv(places, statuses), {

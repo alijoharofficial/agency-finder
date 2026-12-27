@@ -3,6 +3,7 @@ import { CheckCircle2, Coins, Database, Gauge, KeyRound, Loader2, ShieldAlert, S
 import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/page-header";
+import { JSearchCard, ProfileSection } from "./profile-section";
 import { Stagger, StaggerItem } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,7 @@ export function SettingsView() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Connection status and safety limits. Values come from environment variables." />
+      <PageHeader title="Settings" description="Connections, free-tier limits and your Job Finder profile. Keys and limits come from environment variables." />
       {loading && !data ? (
         <div className="grid gap-4 md:grid-cols-2">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -149,6 +150,9 @@ export function SettingsView() {
         </Stagger>
       ) : null}
       <ProviderSection />
+      <section className="mt-8">
+        <ProfileSection />
+      </section>
     </>
   );
 }
@@ -190,11 +194,12 @@ function ProviderSection() {
           {data && !data.persistent && <span className="text-warning"> Without Upstash Redis the ledger resets when the server restarts.</span>}
         </p>
       </div>
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {(data?.providers ?? []).map((p) => (
           <ProviderCard key={p.provider} p={p} onTested={reload} />
         ))}
         {!data && Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-56 rounded-2xl" />)}
+        <JSearchCard />
       </div>
     </section>
   );

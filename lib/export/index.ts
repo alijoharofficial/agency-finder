@@ -80,7 +80,7 @@ export async function buildXlsx(
   run: RunSummary,
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "TECH24 Agency Finder";
+  wb.creator = "Resource Pitcher by TECH24";
   wb.created = new Date();
 
   const ws = wb.addWorksheet("Leads", { views: [{ state: "frozen", ySplit: 1 }] });

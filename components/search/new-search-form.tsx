@@ -88,7 +88,7 @@ export function NewSearchForm() {
         body: JSON.stringify({ center, radiusMiles, keywords, scanWebsites, skipPrevious, maxPages, cellKm }),
       });
       toast.success(run.demo ? "Demo run started" : "Run started");
-      router.push(`/search/${run.id}`);
+      router.push(`/agencies/${run.id}`);
     } catch (err) {
       toast.error((err as Error).message);
       setSubmitting(false);

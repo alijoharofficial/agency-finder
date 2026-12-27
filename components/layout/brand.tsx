@@ -2,6 +2,9 @@ import { cn } from "@/lib/utils";
 
 const HAS_LOGO = process.env.NEXT_PUBLIC_HAS_LOGO === "1";
 
+export const PRODUCT_NAME = "Resource Pitcher";
+export const PRODUCT_TAGLINE = "Find the teams that need you, and pitch yourself.";
+
 /** TECH24 mark: uses /public/tech24-logo.svg if present at build time, otherwise a text wordmark. */
 export function Tech24Mark({ className }: { className?: string }) {
   if (HAS_LOGO) {
@@ -10,25 +13,39 @@ export function Tech24Mark({ className }: { className?: string }) {
   }
   return (
     <span className={cn("font-black tracking-tight", className)} aria-label="TECH24">
-      TECH<span className="text-gradient">24</span>
+      TECH<span className="text-brand-accent">24</span>
     </span>
   );
 }
 
-export function ProductLogo({ className }: { className?: string }) {
+/**
+ * Resource Pitcher mark: a paper plane (the pitch) leaving a crosshair (the find).
+ * The crosshair uses currentColor, so it follows the text colour in light and dark mode;
+ * the plane uses the TECH24 accent in two flat tones (no gradients, sharp at 16px).
+ * Same geometry as /public/logo.svg and the app icons.
+ */
+export function LogoMark({ className, title }: { className?: string; title?: string }) {
   return (
-    <span className={cn("flex items-center gap-2.5", className)}>
-      <span className="relative grid size-9 place-items-center rounded-xl bg-brand text-white shadow-lg shadow-brand-accent/20 ring-1 ring-white/10 dark:bg-brand-accent/10 dark:ring-brand-accent/30">
-        <svg viewBox="0 0 24 24" className="size-5" fill="none" aria-hidden>
-          <circle cx="11" cy="11" r="6.5" stroke="#00C2FF" strokeWidth="2" />
-          <circle cx="11" cy="11" r="2" fill="#7C5CFF" />
-          <path d="M16 16l4.5 4.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-        </svg>
-      </span>
+    <svg viewBox="0 0 32 32" fill="none" className={cn("size-8 shrink-0", className)} role={title ? "img" : undefined} aria-hidden={title ? undefined : true} aria-label={title}>
+      <g stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+        <circle cx="11" cy="21" r="6.4" />
+        <path d="M11 11.6v2.2M1.6 21h2.2M11 28.2v2.2" />
+      </g>
+      <circle cx="11" cy="21" r="2" fill="currentColor" />
+      <path d="M30.4 1.6 12.6 9.2l5.6 3.9z" className="fill-brand-accent" />
+      <path d="M30.4 1.6 18.2 13.1l3.9 6.1z" className="fill-brand-accent-strong dark:fill-[#8fe3ff]" />
+    </svg>
+  );
+}
+
+export function ProductLogo({ className, size = "md" }: { className?: string; size?: "md" | "lg" }) {
+  return (
+    <span className={cn("flex items-center gap-2.5 text-foreground", className)}>
+      <LogoMark className={size === "lg" ? "size-11" : "size-8"} />
       <span className="flex flex-col leading-tight">
-        <span className="text-[15px] font-semibold tracking-tight">Agency Finder</span>
+        <span className={cn("font-semibold tracking-tight", size === "lg" ? "text-xl" : "text-[15px]")}>{PRODUCT_NAME}</span>
         <span className="text-[11px] text-muted-foreground">
-          by <Tech24Mark className="text-[11px]" />
+          by <Tech24Mark className="text-[11px] text-foreground" />
         </span>
       </span>
     </span>

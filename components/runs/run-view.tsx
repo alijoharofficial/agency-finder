@@ -282,7 +282,7 @@ export function RunView({ id }: { id: string }) {
         <AlertTriangle className="mx-auto size-8 text-danger" />
         <p className="mt-3 font-medium">{loadError}</p>
         <Button asChild variant="outline" className="mt-4">
-          <Link href="/history">Back to history</Link>
+          <Link href="/agencies/history">Back to history</Link>
         </Button>
       </Card>
     );
@@ -332,7 +332,7 @@ export function RunView({ id }: { id: string }) {
             </>
           ) : (
             <Button asChild variant="outline">
-              <Link href="/search/new">New search</Link>
+              <Link href="/agencies/new">New search</Link>
             </Button>
           )
         }

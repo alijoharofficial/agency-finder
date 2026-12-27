@@ -4,7 +4,7 @@ import { ArrowRight, Eye, EyeOff, Loader2, LockKeyhole } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { ProductLogo, Tech24Mark } from "@/components/layout/brand";
+import { PRODUCT_TAGLINE, ProductLogo, Tech24Mark } from "@/components/layout/brand";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -55,7 +55,8 @@ export function LoginForm() {
       >
         <div className="rounded-3xl border bg-card/80 p-8 shadow-2xl shadow-brand/10 backdrop-blur-xl">
           <div className="mb-8 flex flex-col items-center gap-4 text-center">
-            <ProductLogo />
+            <ProductLogo size="lg" />
+            <p className="text-sm text-muted-foreground">{PRODUCT_TAGLINE}</p>
             <div>
               <h1 className="text-xl font-semibold tracking-tight">Sign in</h1>
               <p className="mt-1 text-sm text-muted-foreground">Enter the portal password to continue.</p>

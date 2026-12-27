@@ -78,6 +78,7 @@
   --color-brand: var(--brand-primary);
   --color-brand-accent: var(--brand-accent);
   --color-brand-accent-2: var(--brand-accent-2);
+  --color-brand-accent-strong: var(--brand-accent-strong);
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
   --radius-sm: calc(var(--radius) - 8px);
