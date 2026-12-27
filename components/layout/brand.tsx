@@ -18,23 +18,11 @@ export function Tech24Mark({ className }: { className?: string }) {
   );
 }
 
-/**
- * Resource Pitcher mark: a paper plane (the pitch) leaving a crosshair (the find).
- * The crosshair uses currentColor, so it follows the text colour in light and dark mode;
- * the plane uses the TECH24 accent in two flat tones (no gradients, sharp at 16px).
- * Same geometry as /public/logo.svg and the app icons.
- */
+/** Resource Pitcher mark: your /public/favicon.svg, shown as-is (same file as the favicon and app icons). */
 export function LogoMark({ className, title }: { className?: string; title?: string }) {
   return (
-    <svg viewBox="0 0 32 32" fill="none" className={cn("size-8 shrink-0", className)} role={title ? "img" : undefined} aria-hidden={title ? undefined : true} aria-label={title}>
-      <g stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-        <circle cx="11" cy="21" r="6.4" />
-        <path d="M11 11.6v2.2M1.6 21h2.2M11 28.2v2.2" />
-      </g>
-      <circle cx="11" cy="21" r="2" fill="currentColor" />
-      <path d="M30.4 1.6 12.6 9.2l5.6 3.9z" className="fill-brand-accent" />
-      <path d="M30.4 1.6 18.2 13.1l3.9 6.1z" className="fill-brand-accent-strong dark:fill-[#8fe3ff]" />
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src="/favicon.svg" alt={title ?? ""} aria-hidden={title ? undefined : true} width={32} height={32} className={cn("size-8 shrink-0", className)} />
   );
 }
 

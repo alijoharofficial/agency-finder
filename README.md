@@ -75,7 +75,7 @@ proxy.ts            protects every page and API route except /login
 tests/              vitest: grid, haversine, dedupe, extraction, junk filter, crawler, caps
 ```
 
-**Brand colours** are CSS variables at the top of `app/globals.css` (`--brand-primary`, `--brand-accent`, `--brand-accent-2`, `--brand-accent-strong`). Change them there and the whole app updates. **Logo:** drop a file at `public/tech24-logo.svg` and rebuild. Without it, a text wordmark is used.
+**Brand colours** are CSS variables at the top of `app/globals.css` (`--brand-primary`, `--brand-accent`, `--brand-accent-2`, `--brand-accent-strong`). Change them there and the whole app updates. **Logo:** the Resource Pitcher mark is `public/favicon.svg` (also `app/favicon.ico`, `app/icon.png`, `app/apple-icon.png`); replace those files to change it. The "by TECH24" wordmark uses `public/tech24-logo.svg` if you add one, otherwise text.
 
 ---
 
