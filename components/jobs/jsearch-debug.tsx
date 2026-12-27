@@ -12,8 +12,18 @@ import { cn } from "@/lib/utils";
 interface DebugResult {
   ok: boolean;
   message: string;
+  endpoint: string;
+  url: string;
   params: Record<string, string>;
-  diagnostics: { httpStatus: number; topLevelKeys: string[]; status: unknown; dataLength: number | null; firstJobKeys: string[]; bodyType: string } | null;
+  diagnostics: {
+    httpStatus: number;
+    topLevelKeys: string[];
+    status: unknown;
+    dataLength: number | null;
+    firstJobKeys: string[];
+    mappedFields: Record<string, boolean> | null;
+    bodyType: string;
+  } | null;
   error?: string;
   runId?: string;
   result?: { jobsReturned: number; kept: number; filteredOut: number; companies: number };
@@ -52,6 +62,20 @@ export function JSearchDebugCard({ configured, onDone }: { configured: boolean; 
         ["status field", <Badge key="st" variant={d.status === "OK" ? "success" : "danger"}>{JSON.stringify(d.status)}</Badge>],
         ["data length", d.dataLength === null ? <span key="dl" className="text-danger">no data array</span> : d.dataLength],
         ["First job keys", d.firstJobKeys.length ? d.firstJobKeys.join(", ") : "—"],
+        [
+          "Mapped fields",
+          d.mappedFields ? (
+            <span key="mf" className="flex flex-wrap gap-1">
+              {Object.entries(d.mappedFields).map(([k, ok]) => (
+                <Badge key={k} variant={ok ? "success" : "outline"} className="font-mono" title={ok ? "found in the first job" : "empty in the first job"}>
+                  {ok ? "✓" : "–"} {k}
+                </Badge>
+              ))}
+            </span>
+          ) : (
+            "—"
+          ),
+        ],
       ]
     : [];
 
@@ -75,12 +99,8 @@ export function JSearchDebugCard({ configured, onDone }: { configured: boolean; 
         <CardContent className="space-y-4 text-sm">
           <p className={cn("rounded-xl p-3", res.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger")}>{res.message}</p>
           <div>
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Request (GET https://jsearch.p.rapidapi.com/search)</p>
-            <p className="break-all rounded-lg bg-muted/50 p-2 font-mono text-xs">
-              {Object.entries(res.params)
-                .map(([k, v]) => `${k}=${v}`)
-                .join("  ·  ")}
-            </p>
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Request (GET {res.endpoint})</p>
+            <p className="break-all rounded-lg bg-muted/50 p-2 font-mono text-xs">{res.url}</p>
           </div>
           {d && (
             <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[10rem_1fr]">

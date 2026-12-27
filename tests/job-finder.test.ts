@@ -80,8 +80,9 @@ describe("Job Finder filters", () => {
 describe("JSearch request and response", () => {
   it("builds exactly the playground request", () => {
     const u = buildJSearchUrl({ query: "digital marketing executive in Kuala Lumpur", datePosted: "month", remote: false }, "https://jsearch.p.rapidapi.com");
-    expect(u.origin + u.pathname).toBe("https://jsearch.p.rapidapi.com/search");
-    expect(Object.fromEntries(u.searchParams)).toEqual({ query: "digital marketing executive in Kuala Lumpur", page: "1", num_pages: "1", country: "my", date_posted: "month", language: "en" });
+    expect(u.origin + u.pathname).toBe("https://jsearch.p.rapidapi.com/search-v2");
+    expect(Object.fromEntries(u.searchParams)).toEqual({ query: "digital marketing executive in Kuala Lumpur", num_pages: "1", country: "my", date_posted: "month" });
+    expect(u.toString()).toBe("https://jsearch.p.rapidapi.com/search-v2?query=digital%20marketing%20executive%20in%20Kuala%20Lumpur&num_pages=1&country=my&date_posted=month");
   });
 
   it("sends employment_types only when chosen, and work_from_home only for remote searches", () => {
@@ -89,8 +90,52 @@ describe("JSearch request and response", () => {
     expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: [] }).searchParams.has("employment_types")).toBe(false);
     expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: ["any", ""] }).searchParams.has("employment_types")).toBe(false);
     expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: ["FULLTIME", "contractor"] }).searchParams.get("employment_types")).toBe("FULLTIME,CONTRACTOR");
+    expect(buildJSearchUrl({ query: "a & b/c", datePosted: "today", remote: true }, "https://h").search).toBe("?query=a%20%26%20b%2Fc&num_pages=1&country=my&date_posted=today&work_from_home=true");
     expect(buildJSearchUrl({ ...base, remote: false }).searchParams.has("work_from_home")).toBe(false);
     expect(buildJSearchUrl({ ...base, remote: true }).searchParams.get("work_from_home")).toBe("true");
+  });
+
+  it("maps v5 / alternative field names and leaves missing fields empty", () => {
+    const alt = parseJSearchResponse(200, {
+      status: "OK",
+      data: [
+        {
+          id: "v5-1",
+          title: "Growth Manager",
+          company_name: "Kopi Labs",
+          company_website: "https://kopi.my",
+          city: "Kuala Lumpur",
+          state: "Federal Territory of Kuala Lumpur",
+          country: "MY",
+          is_remote: false,
+          posted_at_timestamp: 1798000000,
+          employment_types: ["FULLTIME", "CONTRACTOR"],
+          min_salary: "5,000",
+          salary_period: "MONTH",
+          apply_options: [{ publisher: "JobStreet", apply_link: "https://jobstreet/1" }],
+          description: "Meta Ads",
+        },
+        { job_id: "bare" },
+      ],
+    });
+    expect(alt.ok && alt.jobs[0]).toMatchObject({
+      job_id: "v5-1",
+      job_title: "Growth Manager",
+      employer_name: "Kopi Labs",
+      employer_website: "https://kopi.my",
+      job_city: "Kuala Lumpur",
+      job_country: "MY",
+      job_is_remote: false,
+      job_posted_at_datetime_utc: new Date(1798000000 * 1000).toISOString(),
+      job_employment_type: "FULLTIME",
+      job_min_salary: 5000,
+      job_salary_period: "MONTH",
+      job_apply_link: "https://jobstreet/1",
+      job_publisher: "JobStreet",
+      job_description: "Meta Ads",
+    });
+    expect(alt.ok && alt.jobs[1]).toMatchObject({ job_id: "bare", job_title: undefined, employer_name: undefined, job_city: null, job_min_salary: null });
+    expect(evaluateJob(alt.ok ? alt.jobs[1] : raw(), P, q)).toBeTruthy(); // a near-empty job doesn't crash the filter
   });
 
   it("parses json.data and reports bad responses as errors, never 0 jobs", () => {
@@ -230,8 +275,9 @@ describe("Job Finder pipeline", () => {
           const h = init?.headers as Record<string, string>;
           expect(Object.keys(h).sort()).toEqual(["x-rapidapi-host", "x-rapidapi-key"]);
           expect(h["x-rapidapi-host"]).toBe("jsearch.p.rapidapi.com");
-          expect(url.searchParams.get("language")).toBe("en");
-          expect(url.searchParams.get("page")).toBe("1");
+          expect(url.pathname).toBe("/search-v2");
+          expect(url.searchParams.has("language")).toBe(false);
+          expect(url.searchParams.has("page")).toBe(false);
           const query = url.searchParams.get("query")!;
           if (query.startsWith("quota")) return new Response(JSON.stringify({ message: "You have exceeded the MONTHLY quota" }), { status: 429 });
           if (query.startsWith("broken")) return Response.json({ status: "ERROR", request_id: "r1", error: { message: "Invalid parameter" } });

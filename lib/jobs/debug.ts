@@ -1,6 +1,6 @@
 import "server-only";
 import { RunError } from "@/lib/pipeline/errors";
-import { buildJSearchUrl, describeJSearchResponse, jsearchConfig, jsearchUsage } from "./jsearch";
+import { buildJSearchUrl, describeJSearchResponse, JSEARCH_ENDPOINT, JSEARCH_ORIGIN, jsearchConfig, jsearchUsage } from "./jsearch";
 import { createJobRun, getSavedRaw, stepJobRun } from "./pipeline";
 
 /** Exactly the RapidAPI playground request. */
@@ -10,7 +10,9 @@ export const DEBUG_DATE_POSTED = "month" as const;
 export interface JSearchDebugResult {
   ok: boolean;
   message: string;
-  /** Query parameters sent (no key, no headers). */
+  /** Endpoint and query parameters sent (no key, no headers). */
+  endpoint: string;
+  url: string;
   params: Record<string, string>;
   diagnostics: ReturnType<typeof describeJSearchResponse> | null;
   error?: string;
@@ -30,7 +32,7 @@ export async function runJSearchDebugTest(): Promise<JSearchDebugResult> {
 
   const run = await createJobRun({ keywords: [DEBUG_KEYWORD], remoteQueries: [], datePosted: DEBUG_DATE_POSTED, debug: true });
   const query = run.queries[0];
-  const url = buildJSearchUrl({ query: query.q, datePosted: DEBUG_DATE_POSTED, remote: false }, "https://jsearch.p.rapidapi.com");
+  const url = buildJSearchUrl({ query: query.q, datePosted: DEBUG_DATE_POSTED, remote: false }, JSEARCH_ORIGIN);
   const params = Object.fromEntries(url.searchParams.entries());
 
   const done = await stepJobRun(run.id); // the one request
@@ -44,6 +46,8 @@ export async function runJSearchDebugTest(): Promise<JSearchDebugResult> {
     message: error
       ? `JSearch request failed: ${error}`
       : `JSearch works — HTTP ${diagnostics?.httpStatus}, ${diagnostics?.dataLength ?? 0} jobs returned, ${result.kept} kept (1 request used).`,
+    endpoint: JSEARCH_ENDPOINT,
+    url: url.toString(),
     params,
     diagnostics,
     error,
