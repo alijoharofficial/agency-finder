@@ -18,12 +18,25 @@ import { DEFAULT_CENTER, emptyJobStats, type DmEmailStatus, type EmailPattern } 
 import { demoCompanySite, demoJobs } from "./demo";
 import { evaluateJob, type RawJob } from "./filter";
 import { companyTier, groupCompanies, jobEmailRank, jobTitleRank, rankJobEmails } from "./group";
-import { JSearchError, jsearchConfig, jsearchSearch, jsearchUsage } from "./jsearch";
+import { JSearchError, jsearchConfig, jsearchSearch, jsearchUsage, parseJSearchResponse, type JSearchRawResponse } from "./jsearch";
 import { getJobRun, getProfile, saveJobRun } from "./store";
-import { buildQueries, type CompanyEnrichment, type CompanyPerson, type DatePosted, type JobCompany, type JobRun } from "./types";
+import { buildQueries, type CompanyEnrichment, type CompanyPerson, type DatePosted, type JobCompany, type JobProfile, type JobQuery, type JobRun } from "./types";
 
 const LOCK_TTL_S = 70;
 const lockKey = (id: string) => `jobs:${id}`;
+/** Raw JSearch responses, kept 24 h so a run can be re-processed without new API calls. */
+const RAW_TTL_S = 24 * 3600;
+export const rawKey = (id: string, index: number) => `jobs:raw:${id}:${index}`;
+
+export interface SavedRawResponse extends JSearchRawResponse {
+  at: number;
+  q: string;
+  remote: boolean;
+}
+
+export async function getSavedRaw(id: string, index: number) {
+  return getStore().getJson<SavedRawResponse>(rawKey(id, index));
+}
 
 function log(run: JobRun, msg: string, level: "info" | "warn" | "error" = "info") {
   run.log.push({ at: Date.now(), msg, level });
@@ -48,7 +61,7 @@ async function mustGet(id: string): Promise<JobRun> {
 }
 
 /** Create a run after checking its request count against what's left of the monthly JSearch allowance. */
-export async function createJobRun(input: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted }): Promise<JobRun> {
+export async function createJobRun(input: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted; employmentTypes?: string[]; debug?: boolean }): Promise<JobRun> {
   const queries = buildQueries(input.keywords, input.remoteQueries);
   if (!queries.length) throw new RunError("Add at least one keyword or remote search.");
   const demo = !jsearchConfig.configured;
@@ -68,8 +81,11 @@ export async function createJobRun(input: { keywords: string[]; remoteQueries: s
     updatedAt: now,
     status: "running",
     demo,
-    params: { keywords: input.keywords, remoteQueries: input.remoteQueries, datePosted: input.datePosted },
+    params: { keywords: input.keywords, remoteQueries: input.remoteQueries, datePosted: input.datePosted, employmentTypes: input.employmentTypes?.length ? input.employmentTypes : undefined },
     queries,
+    errors: [],
+    rawSaved: [],
+    debug: input.debug || undefined,
     cursor: 0,
     requestsUsed: 0,
     log: [],
@@ -97,14 +113,25 @@ export async function stepJobRun(id: string): Promise<JobRun> {
       return run;
     }
 
+    const index = run.cursor;
     let raws: RawJob[] = [];
     try {
       if (run.demo) {
         await new Promise((r) => setTimeout(r, 400));
         raws = demoJobs(query.q);
       } else {
-        raws = await jsearchSearch({ query: query.q, datePosted: run.params.datePosted, remote: query.remote });
+        const res = await jsearchSearch({ query: query.q, datePosted: run.params.datePosted, remote: query.remote, employmentTypes: run.params.employmentTypes });
         run.requestsUsed++;
+        await saveRaw(run, index, query, res);
+        const parsed = parseJSearchResponse(res.httpStatus, res.body);
+        if (!parsed.ok) {
+          recordQueryError(run, query, parsed.error);
+          run.cursor++;
+          if (run.cursor >= run.queries.length) finish(run);
+          await saveJobRun(run);
+          return run;
+        }
+        raws = parsed.jobs;
       }
     } catch (err) {
       const e = err as Error;
@@ -112,47 +139,119 @@ export async function stepJobRun(id: string): Promise<JobRun> {
       if (err instanceof JSearchError && err.fatal) {
         run.status = "stopped";
         run.stopReason = e.message;
-        log(run, `Stopped at search ${run.cursor + 1} of ${run.queries.length}: ${e.message} Results so far are kept.`, "error");
+        recordQueryError(run, query, e.message);
+        log(run, `Stopped at search ${run.cursor + 1} of ${run.queries.length}. Results so far are kept.`, "error");
         run.companies = groupCompanies(run.postings, profile.bigBrands, run.companies);
         await saveJobRun(run);
         return run;
       }
-      log(run, `"${query.q}" failed: ${e.message} — skipped.`, "warn");
+      recordQueryError(run, query, e.message);
       run.cursor++;
-      if (run.cursor >= run.queries.length) run.status = "done";
+      if (run.cursor >= run.queries.length) finish(run);
       await saveJobRun(run);
       return run;
     }
 
-    const seen = new Set([...run.postings.map((p) => p.jobId), ...run.filtered.map((f) => f.jobId)]);
-    let kept = 0;
-    let removed = 0;
-    let dupes = 0;
-    for (const raw of raws) {
-      const jid = raw.job_id ?? "";
-      if (jid && seen.has(jid)) {
-        dupes++;
-        continue;
-      }
-      if (jid) seen.add(jid);
-      const outcome = evaluateJob(raw, profile, query);
-      if ("kept" in outcome) {
-        run.postings.push(outcome.kept);
-        kept++;
-      } else {
-        run.filtered.push(outcome.filtered);
-        removed++;
-      }
-    }
-    run.rawCount += raws.length;
-    run.duplicates += dupes;
+    ingest(run, raws, query, profile, `Search ${run.cursor + 1}/${run.queries.length}`);
     run.cursor++;
     run.companies = groupCompanies(run.postings, profile.bigBrands, run.companies);
-    log(run, `Search ${run.cursor}/${run.queries.length} "${query.q}": ${raws.length} jobs → ${kept} kept, ${removed} filtered out, ${dupes} duplicates.`);
-    if (run.cursor >= run.queries.length) {
-      run.status = "done";
-      log(run, `Done: ${run.postings.length} jobs kept at ${run.companies.length} companies; ${run.filtered.length} filtered out; ${run.duplicates} duplicates removed.`);
+    if (run.cursor >= run.queries.length) finish(run);
+    await saveJobRun(run);
+    return run;
+  });
+}
+
+async function saveRaw(run: JobRun, index: number, query: JobQuery, res: JSearchRawResponse) {
+  try {
+    const rec: SavedRawResponse = { ...res, at: Date.now(), q: query.q, remote: query.remote };
+    await getStore().setJson(rawKey(run.id, index), rec, RAW_TTL_S);
+    run.rawSaved = [...new Set([...(run.rawSaved ?? []), index])].sort((x, y) => x - y);
+  } catch (err) {
+    log(run, `Could not save the raw response for "${query.q}": ${(err as Error).message}`, "warn");
+  }
+}
+
+function recordQueryError(run: JobRun, query: JobQuery, message: string) {
+  run.errors = [...(run.errors ?? []), { at: Date.now(), q: query.q, message }];
+  log(run, `"${query.q}" failed: ${message}`, "error");
+}
+
+function finish(run: JobRun) {
+  run.status = "done";
+  const errs = run.errors?.length ?? 0;
+  log(
+    run,
+    `Done: ${run.rawCount} jobs returned → ${run.postings.length} kept at ${run.companies.length} companies; ${run.filtered.length} filtered out; ${run.duplicates} duplicates removed${errs ? `; ${errs} search${errs === 1 ? "" : "es"} failed` : ""}.`,
+    errs ? "warn" : "info",
+  );
+}
+
+/** Dedupe by job_id across the run, then keep or filter each job. */
+function ingest(run: JobRun, raws: RawJob[], query: JobQuery, profile: JobProfile, label: string) {
+  const seen = new Set([...run.postings.map((p) => p.jobId), ...run.filtered.map((f) => f.jobId)]);
+  let kept = 0;
+  let removed = 0;
+  let dupes = 0;
+  for (const raw of raws) {
+    const jid = raw.job_id ?? "";
+    if (jid && seen.has(jid)) {
+      dupes++;
+      continue;
     }
+    if (jid) seen.add(jid);
+    const outcome = evaluateJob(raw, profile, query);
+    if ("kept" in outcome) {
+      run.postings.push(outcome.kept);
+      kept++;
+    } else {
+      run.filtered.push(outcome.filtered);
+      removed++;
+    }
+  }
+  run.rawCount += raws.length;
+  run.duplicates += dupes;
+  log(run, `${label} "${query.q}": ${raws.length} jobs → ${kept} kept, ${removed} filtered out, ${dupes} duplicates.`);
+}
+
+/**
+ * Rebuild a run from its saved raw responses (no API calls): re-parse, re-filter with the current
+ * profile, regroup. Enrichment already done for a company is kept.
+ */
+export async function reprocessJobRun(id: string): Promise<JobRun> {
+  return withLock(id, async () => {
+    const run = await mustGet(id);
+    if (run.status === "running") throw new RunError("This run is still searching — stop it or let it finish first.", 409);
+    if (run.demo) throw new RunError("Demo runs have no saved JSearch responses to re-process.", 400);
+    const profile = await getProfile();
+    const indexes = (run.rawSaved ?? []).filter((i) => i < run.queries.length);
+    const saved = await Promise.all(indexes.map((i) => getSavedRaw(run.id, i)));
+    const available = saved.filter((r): r is SavedRawResponse => r !== null);
+    if (!available.length) throw new RunError("No saved responses for this run — they are kept for 24 hours after each search.", 404);
+
+    const previous = run.companies;
+    run.postings = [];
+    run.filtered = [];
+    run.companies = [];
+    run.errors = (run.errors ?? []).filter((e) => !indexes.some((i) => run.queries[i]?.q === e.q)); // keep errors of searches with no saved response
+    run.rawCount = 0;
+    run.duplicates = 0;
+    log(run, `Re-processing ${available.length} saved response${available.length === 1 ? "" : "s"} (no new JSearch requests).`);
+    for (const [n, rec] of saved.entries()) {
+      const query = run.queries[indexes[n]];
+      if (!rec) {
+        log(run, `"${query.q}": saved response expired — skipped.`, "warn");
+        continue;
+      }
+      const parsed = parseJSearchResponse(rec.httpStatus, rec.body);
+      if (!parsed.ok) {
+        recordQueryError(run, query, parsed.error);
+        continue;
+      }
+      ingest(run, parsed.jobs, query, profile, `Saved ${indexes[n] + 1}/${run.queries.length}`);
+    }
+    run.companies = groupCompanies(run.postings, profile.bigBrands, previous);
+    run.reprocessedAt = Date.now();
+    finish(run);
     await saveJobRun(run);
     return run;
   });

@@ -17,7 +17,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { apiFetch, useApi } from "@/lib/client";
 import { DATE_POSTED, DATE_POSTED_LABEL, buildQueries, type DatePosted, type JobProfile, type JobRun, type JobRunSummary } from "@/lib/jobs/types";
+import { JSEARCH_EMPLOYMENT_LABEL, JSEARCH_EMPLOYMENT_TYPES, type JSearchEmploymentType } from "@/lib/jobs/jsearch-types";
 import { cn } from "@/lib/utils";
+import { JSearchDebugCard } from "./jsearch-debug";
 
 export interface JSearchUsageInfo {
   month: string;
@@ -39,6 +41,7 @@ export function JobsHome() {
   const [remote, setRemote] = useState<string | null>(null);
   const [includeRemote, setIncludeRemote] = useState(true);
   const [datePosted, setDatePosted] = useState<DatePosted>("month");
+  const [types, setTypes] = useState<JSearchEmploymentType[]>([]);
   const [starting, setStarting] = useState(false);
 
   // Fill the form from the saved profile once it loads (the user can still edit it per run).
@@ -62,7 +65,7 @@ export function JobsHome() {
   async function start() {
     setStarting(true);
     try {
-      const { run } = await apiFetch<{ run: JobRun }>("/api/jobs/runs", { method: "POST", body: JSON.stringify({ keywords: kw, remoteQueries: rq, datePosted }) });
+      const { run } = await apiFetch<{ run: JobRun }>("/api/jobs/runs", { method: "POST", body: JSON.stringify({ keywords: kw, remoteQueries: rq, datePosted, employmentTypes: types }) });
       toast.success(`Search started — ${run.queries.length} requests`);
       router.push(`/jobs/${run.id}`);
     } catch (e) {
@@ -138,6 +141,26 @@ export function JobsHome() {
                       ))}
                     </Select>
                   </div>
+                  <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Employment type</legend>
+                    <div className="flex flex-wrap gap-1.5">
+                      {JSEARCH_EMPLOYMENT_TYPES.map((t) => {
+                        const on = types.includes(t);
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => setTypes(on ? types.filter((x) => x !== t) : [...types, t])}
+                            className={cn("rounded-full border px-3 py-1 text-xs transition-colors", on ? "border-brand-accent bg-brand-accent/15 text-foreground" : "text-muted-foreground hover:text-foreground")}
+                          >
+                            {JSEARCH_EMPLOYMENT_LABEL[t]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-xs text-muted-foreground">{types.length ? `Sent as employment_types=${types.join(",")}` : "Any — not sent to JSearch."}</p>
+                  </fieldset>
                 </div>
               </div>
             )}
@@ -208,6 +231,14 @@ export function JobsHome() {
           </CardContent>
         </Card>
       </div>
+
+      <JSearchDebugCard
+        configured={Boolean(u?.configured)}
+        onDone={() => {
+          void usage.reload();
+          void runs.reload();
+        }}
+      />
 
       <Card className="mt-4">
         <CardHeader>

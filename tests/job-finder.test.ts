@@ -5,8 +5,8 @@ vi.mock("@/lib/crawler/mx", () => ({ checkMx: async () => true }));
 import { buildEmailsCsv, buildJobsXlsx, buildLeads, LEAD_COLUMNS, personalLine } from "@/lib/jobs/export";
 import { evaluateJob, locationCheck, monthlySalary, relevanceCheck, scoreJob, type RawJob } from "@/lib/jobs/filter";
 import { cleanCompanyName, companyKey, companyLabel, companyTier, groupCompanies, jobEmailRank, rankJobEmails } from "@/lib/jobs/group";
-import { jsearchUsage } from "@/lib/jobs/jsearch";
-import { createJobRun, enrichJobCompany, stepJobRun } from "@/lib/jobs/pipeline";
+import { buildJSearchUrl, describeJSearchResponse, jsearchUsage, parseJSearchResponse } from "@/lib/jobs/jsearch";
+import { createJobRun, enrichJobCompany, reprocessJobRun, stepJobRun } from "@/lib/jobs/pipeline";
 import { getJobRun, getProfile, saveProfile } from "@/lib/jobs/store";
 import { DEFAULT_PROFILE, buildQueries, type JobPosting } from "@/lib/jobs/types";
 
@@ -74,6 +74,55 @@ describe("Job Finder filters", () => {
     const mid = scoreJob({ title: "Digital Marketing Executive", descriptionFull: "Google Ads", postedAt: new Date(now - 5 * 86400_000).toISOString() }, P.targetTitles, now);
     expect(mid).toBeGreaterThan(weak);
     expect(mid).toBeLessThan(top);
+  });
+});
+
+describe("JSearch request and response", () => {
+  it("builds exactly the playground request", () => {
+    const u = buildJSearchUrl({ query: "digital marketing executive in Kuala Lumpur", datePosted: "month", remote: false }, "https://jsearch.p.rapidapi.com");
+    expect(u.origin + u.pathname).toBe("https://jsearch.p.rapidapi.com/search");
+    expect(Object.fromEntries(u.searchParams)).toEqual({ query: "digital marketing executive in Kuala Lumpur", page: "1", num_pages: "1", country: "my", date_posted: "month", language: "en" });
+  });
+
+  it("sends employment_types only when chosen, and work_from_home only for remote searches", () => {
+    const base = { query: "q", datePosted: "week" as const };
+    expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: [] }).searchParams.has("employment_types")).toBe(false);
+    expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: ["any", ""] }).searchParams.has("employment_types")).toBe(false);
+    expect(buildJSearchUrl({ ...base, remote: false, employmentTypes: ["FULLTIME", "contractor"] }).searchParams.get("employment_types")).toBe("FULLTIME,CONTRACTOR");
+    expect(buildJSearchUrl({ ...base, remote: false }).searchParams.has("work_from_home")).toBe(false);
+    expect(buildJSearchUrl({ ...base, remote: true }).searchParams.get("work_from_home")).toBe("true");
+  });
+
+  it("parses json.data and reports bad responses as errors, never 0 jobs", () => {
+    const ok = parseJSearchResponse(200, { status: "OK", request_id: "r", parameters: {}, data: [{ job_id: "a", job_title: "T", job_min_salary: "4000", extra: 1 }] });
+    expect(ok).toEqual({ ok: true, jobs: [expect.objectContaining({ job_id: "a", job_title: "T", job_min_salary: 4000 })] });
+    expect(parseJSearchResponse(200, { status: "OK", data: [] })).toEqual({ ok: true, jobs: [] });
+    expect(parseJSearchResponse(500, { message: "Internal error" })).toEqual({ ok: false, error: "JSearch HTTP 500: Internal error" });
+    expect(parseJSearchResponse(200, { status: "ERROR", error: { message: "Invalid parameter" } })).toEqual({ ok: false, error: 'JSearch status "ERROR": Invalid parameter' });
+    expect(parseJSearchResponse(200, { status: "OK", parameters: {} })).toEqual({ ok: false, error: "JSearch response has no data array (keys: status, parameters)" });
+    expect(parseJSearchResponse(200, "<html>")).toMatchObject({ ok: false });
+    expect(describeJSearchResponse(200, { status: "OK", request_id: "r", parameters: {}, data: [{ job_id: "a", job_title: "b" }] })).toMatchObject({
+      httpStatus: 200,
+      topLevelKeys: ["status", "request_id", "parameters", "data"],
+      status: "OK",
+      dataLength: 1,
+      firstJobKeys: ["job_id", "job_title"],
+    });
+  });
+
+  it("matches KL / Selangor / Federal Territory / Wilayah Persekutuan states case-insensitively", () => {
+    const at = (o: Partial<RawJob>) => locationCheck(raw({ job_city: null, ...o }), P.areas, false).ok;
+    expect(at({ job_state: "Federal Territory of Kuala Lumpur" })).toBe(true);
+    expect(at({ job_state: "Wilayah Persekutuan" })).toBe(true);
+    expect(at({ job_state: "Wilayah Persekutuan Kuala Lumpur" })).toBe(true);
+    expect(at({ job_state: "SELANGOR" })).toBe(true);
+    expect(at({ job_state: "kuala lumpur" })).toBe(true);
+    expect(at({ job_city: "PETALING JAYA", job_state: "" })).toBe(true);
+    expect(at({ job_state: "Penang" })).toBe(false);
+    expect(at({ job_state: "Johor" })).toBe(false);
+    // remote, no city, country MY
+    expect(locationCheck(raw({ job_city: null, job_state: null, job_country: "MY", job_is_remote: true }), P.areas, true).ok).toBe(true);
+    expect(locationCheck(raw({ job_city: "", job_state: "", job_country: "my", job_is_remote: true }), P.areas, false).ok).toBe(true);
   });
 });
 
@@ -178,10 +227,16 @@ describe("Job Finder pipeline", () => {
           calls.push(url.searchParams.get("query")!);
           expect(url.searchParams.get("num_pages")).toBe("1");
           expect(url.searchParams.get("country")).toBe("my");
-          expect((init?.headers as Record<string, string>)["X-RapidAPI-Host"]).toBe("jsearch.p.rapidapi.com");
+          const h = init?.headers as Record<string, string>;
+          expect(Object.keys(h).sort()).toEqual(["x-rapidapi-host", "x-rapidapi-key"]);
+          expect(h["x-rapidapi-host"]).toBe("jsearch.p.rapidapi.com");
+          expect(url.searchParams.get("language")).toBe("en");
+          expect(url.searchParams.get("page")).toBe("1");
           const query = url.searchParams.get("query")!;
           if (query.startsWith("quota")) return new Response(JSON.stringify({ message: "You have exceeded the MONTHLY quota" }), { status: 429 });
-          return Response.json({ status: "OK", data: JOBS[query] ?? [] });
+          if (query.startsWith("broken")) return Response.json({ status: "ERROR", request_id: "r1", error: { message: "Invalid parameter" } });
+          if (query.startsWith("nodata")) return Response.json({ status: "OK", request_id: "r2", parameters: {} });
+          return Response.json({ status: "OK", request_id: "x", parameters: {}, data: JOBS[query] ?? [] });
         }
         const page = SITES[`${url.origin}${url.pathname}`];
         if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
@@ -222,6 +277,26 @@ describe("Job Finder pipeline", () => {
     expect(byName["Shopee Malaysia"].label).toBe("Big brand");
   });
 
+  it("records a bad response as a failed search (not 0 jobs) and re-processes saved responses without new requests", async () => {
+    const run = await createJobRun({ keywords: ["performance marketing", "broken", "nodata", "growth manager"], remoteQueries: [], datePosted: "month" });
+    const done = await runAll(run.id);
+    expect(done.requestsUsed).toBe(4);
+    expect(done.errors?.map((e) => [e.q, e.message])).toEqual([
+      ["broken in Kuala Lumpur", 'JSearch status "ERROR": Invalid parameter'],
+      ["nodata in Kuala Lumpur", "JSearch response has no data array (keys: status, request_id, parameters)"],
+    ]);
+    expect(done.rawSaved).toEqual([0, 1, 2, 3]);
+    expect(done.log.some((l) => l.level === "error" && /broken/.test(l.msg))).toBe(true);
+    const before = { raw: done.rawCount, kept: done.postings.length, filtered: done.filtered.length, companies: done.companies.length };
+
+    const n = calls.length;
+    const again = await reprocessJobRun(run.id);
+    expect(calls.length).toBe(n); // no new API calls
+    expect({ raw: again.rawCount, kept: again.postings.length, filtered: again.filtered.length, companies: again.companies.length }).toEqual(before);
+    expect(again.errors).toHaveLength(2);
+    expect(again.requestsUsed).toBe(4);
+  });
+
   it("blocks a run that would pass the monthly limit, and stops on 429 keeping results", async () => {
     const used = (await jsearchUsage()).used;
     process.env.JSEARCH_MONTHLY_LIMIT = String(used + 1);
@@ -231,6 +306,7 @@ describe("Job Finder pipeline", () => {
     const done = await runAll(run.id);
     expect(done.status).toBe("stopped");
     expect(done.stopReason).toMatch(/quota exceeded \(429\)/);
+    expect(done.errors?.[0].q).toBe("quota in Kuala Lumpur");
     expect(done.cursor).toBe(1);
     expect(done.companies.length).toBeGreaterThan(0);
   });

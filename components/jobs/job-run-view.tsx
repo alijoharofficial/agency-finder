@@ -14,6 +14,7 @@ import {
   MailCheck,
   Phone,
   Plus,
+  RotateCcw,
   Sparkles,
   Square,
   Target,
@@ -172,6 +173,21 @@ export function JobRunView({ id }: { id: string }) {
     toast.success(`Enrichment finished — ${ok} of ${list.length} companies enriched`);
   }
 
+  const [reprocessing, setReprocessing] = useState(false);
+  async function reprocess() {
+    setReprocessing(true);
+    try {
+      const { run: r } = await apiFetch<{ run: JobRun }>(`/api/jobs/runs/${id}/reprocess`, { method: "POST" });
+      setRun(r);
+      toast.success(`Re-processed — ${r.rawCount} jobs returned, ${r.postings.length} kept, ${r.filtered.length} filtered out, ${r.companies.length} companies (no requests used)`);
+    } catch (e) {
+      addLog(`Re-process failed: ${(e as Error).message}`, "error");
+      toast.error((e as Error).message);
+    } finally {
+      setReprocessing(false);
+    }
+  }
+
   async function stop() {
     gen.current++;
     try {
@@ -223,6 +239,14 @@ export function JobRunView({ id }: { id: string }) {
               {running ? (paused ? "Paused" : "Searching") : run.status}
             </Badge>
             {run.demo && <Badge variant="violet">Demo data</Badge>}
+            {run.debug && <Badge variant="outline">Test request</Badge>}
+            {(run.errors?.length ?? 0) > 0 && (
+              <button onClick={() => setTab("activity")} title="Show in Activity">
+                <Badge variant="danger">
+                  {run.errors!.length} search{run.errors!.length === 1 ? "" : "es"} failed
+                </Badge>
+              </button>
+            )}
           </span>
         }
         description={`${formatMyDate(run.createdAt, true)} · ${run.queries.length} searches · posted in the ${run.params.datePosted === "3days" ? "last 3 days" : `last ${run.params.datePosted}`}`}
@@ -243,6 +267,11 @@ export function JobRunView({ id }: { id: string }) {
                 }}
               >
                 Resume
+              </Button>
+            )}
+            {!running && !run.demo && (run.rawSaved?.length ?? 0) > 0 && (
+              <Button variant="outline" onClick={reprocess} disabled={reprocessing || Boolean(bulk)} title="Rebuild from the saved JSearch responses (kept 24 hours) — no new requests">
+                {reprocessing ? <Loader2 className="animate-spin" /> : <RotateCcw />} Re-process saved results
               </Button>
             )}
             <Button asChild variant="accent" disabled={running}>
@@ -274,6 +303,21 @@ export function JobRunView({ id }: { id: string }) {
         </div>
       )}
 
+      {(run.errors?.length ?? 0) > 0 && (
+        <div role="alert" className="mb-4 rounded-2xl border border-danger/40 bg-danger/8 p-4 text-sm">
+          <p className="flex items-center gap-2 font-medium text-danger">
+            <AlertTriangle className="size-4" /> {run.errors!.length} search{run.errors!.length === 1 ? "" : "es"} failed — these are errors, not &quot;0 jobs&quot;
+          </p>
+          <ul className="mt-2 space-y-1">
+            {run.errors!.slice(-8).map((e, i) => (
+              <li key={`${e.at}-${i}`} className="text-muted-foreground">
+                <span className="font-medium text-foreground">“{e.q}”</span> — {e.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <Card className="mb-4">
         <CardContent className="space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -298,6 +342,7 @@ export function JobRunView({ id }: { id: string }) {
             <Stat icon={Copy} label="Duplicates" value={run.duplicates} />
             <Stat icon={Building2} label="Companies" value={run.companies.length} />
             <Stat icon={Globe} label="JSearch requests" value={run.demo ? "demo" : `${run.requestsUsed}`} />
+
           </div>
           {u && !run.demo && (
             <p className="text-xs text-muted-foreground">

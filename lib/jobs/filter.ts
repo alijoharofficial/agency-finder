@@ -62,18 +62,31 @@ export function workSetup(raw: RawJob): WorkSetup {
 }
 
 function isMalaysia(raw: RawJob): boolean {
-  const c = lc(raw.job_country);
-  return !c || c === "my" || c === "malaysia" || /malaysia/.test(lc(raw.job_location));
+  const c = lc(raw.job_country).trim();
+  return !c || c === "my" || c === "mys" || c === "malaysia" || /malaysia/.test(lc(raw.job_location));
 }
 
-/** Location rule: city/state/location text matches the area list, or the job is remote in Malaysia. */
+/** States that count as "around KL" on their own (job_city is often empty). */
+const AREA_STATE_RE = /^(?:kuala lumpur|selangor|putrajaya|federal territory of (?:kuala lumpur|putrajaya)|wilayah persekutuan(?: kuala lumpur| putrajaya)?|w\.?\s?p\.?(?: kuala lumpur| putrajaya)?)$/;
+const norm = (s: string | null | undefined) => lc(s).replace(/\s+/g, " ").trim();
+
+/**
+ * Location rule (case-insensitive): city / state / location text matches the area list, the state is
+ * Kuala Lumpur / Selangor / Federal Territory / Wilayah Persekutuan / Putrajaya, or the job is remote
+ * in Malaysia (job_city may be empty).
+ */
 export function locationCheck(raw: RawJob, areas: string[], remoteQuery: boolean): { ok: boolean; where: string } {
-  const where = [raw.job_city, raw.job_state].filter(Boolean).join(", ") || raw.job_location || "";
+  const where = [raw.job_city, raw.job_state].filter((x) => x && x.trim()).join(", ") || raw.job_location || "";
   const text = lc(`${raw.job_city ?? ""} | ${raw.job_state ?? ""} | ${raw.job_location ?? ""}`);
   const setup = workSetup(raw);
   if ((raw.job_is_remote || (remoteQuery && setup === "remote")) && isMalaysia(raw)) return { ok: true, where: where || "Remote (Malaysia)" };
-  if (!isMalaysia(raw)) return { ok: false, where: where || lc(raw.job_country) };
-  const hit = areas.some((a) => new RegExp(`\\b${escape(a.toLowerCase())}\\b`).test(text) || (a.toLowerCase() === "kuala lumpur" && /\bkl\b|w\.?p\.? kuala lumpur/.test(text)));
+  if (!isMalaysia(raw)) return { ok: false, where: where || raw.job_country || "" };
+  if (AREA_STATE_RE.test(norm(raw.job_state))) return { ok: true, where };
+  const hit = areas.some((a) => {
+    const area = a.trim().toLowerCase();
+    if (!area) return false;
+    return new RegExp(`\\b${escape(area)}\\b`).test(text) || (area === "kuala lumpur" && /\bkl\b|w\.?\s?p\.? kuala lumpur|wilayah persekutuan/.test(text));
+  });
   return { ok: hit, where };
 }
 

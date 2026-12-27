@@ -179,8 +179,15 @@ export interface JobRun {
   updatedAt: number;
   status: JobRunStatus;
   demo: boolean;
-  params: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted };
+  params: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted; employmentTypes?: string[] };
   queries: JobQuery[];
+  /** Searches that failed (bad status, status ≠ "OK", no data array…) — shown in red, never counted as 0 jobs. */
+  errors?: JobQueryError[];
+  /** Raw responses saved in Redis for 24 h (index = query position). */
+  rawSaved?: number[];
+  /** Made by the "Test 1 request" button. */
+  debug?: boolean;
+  reprocessedAt?: number;
   cursor: number;
   requestsUsed: number;
   stopReason?: string;
@@ -190,6 +197,12 @@ export interface JobRun {
   postings: JobPosting[];
   filtered: FilteredJob[];
   companies: JobCompany[];
+}
+
+export interface JobQueryError {
+  at: number;
+  q: string;
+  message: string;
 }
 
 export interface JobRunSummary {

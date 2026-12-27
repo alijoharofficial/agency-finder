@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { JSEARCH_EMPLOYMENT_TYPES } from "./jsearch-types";
 import { DATE_POSTED, JOB_TYPES, WORK_SETUPS } from "./types";
 
 const lines = (max: number, each = 120) => z.array(z.string().trim().min(1).max(each)).max(max);
@@ -7,6 +8,8 @@ export const createJobRunSchema = z.object({
   keywords: lines(40),
   remoteQueries: lines(10),
   datePosted: z.enum(DATE_POSTED).default("month"),
+  /** JSearch employment_types; empty = any (not sent). */
+  employmentTypes: z.array(z.enum(JSEARCH_EMPLOYMENT_TYPES)).max(4).optional(),
 });
 
 export const enrichCompanySchema = z.object({
