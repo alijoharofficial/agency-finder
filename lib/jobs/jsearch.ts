@@ -49,7 +49,14 @@ export async function jsearchUsage(): Promise<JSearchUsage> {
   const raw = await getStore().getJson<number>(jsearchUsageKey(month));
   const used = Number(raw ?? 0);
   const limit = jsearchConfig.monthlyLimit;
-  return { month, used, limit, left: Math.max(0, limit - used), tracked: raw !== null, configured: jsearchConfig.configured };
+  return {
+    month,
+    used,
+    limit,
+    left: Math.max(0, limit - used),
+    tracked: raw !== null,
+    configured: jsearchConfig.configured,
+  };
 }
 
 export class JSearchError extends Error {
@@ -63,7 +70,6 @@ export class JSearchError extends Error {
     this.name = "JSearchError";
   }
 }
-
 
 export interface JSearchParams {
   query: string;
@@ -82,7 +88,9 @@ export function buildJSearchUrl(p: JSearchParams, base = jsearchConfig.baseUrl):
     ["country", "my"],
     ["date_posted", p.datePosted],
   ];
-  const types = (p.employmentTypes ?? []).map((t) => t.trim().toUpperCase()).filter((t): t is JSearchEmploymentType => (JSEARCH_EMPLOYMENT_TYPES as readonly string[]).includes(t));
+  const types = (p.employmentTypes ?? [])
+    .map((t) => t.trim().toUpperCase())
+    .filter((t): t is JSearchEmploymentType => (JSEARCH_EMPLOYMENT_TYPES as readonly string[]).includes(t));
   if (types.length) params.push(["employment_types", [...new Set(types)].join(",")]);
   if (p.remote) params.push(["work_from_home", "true"]);
   const url = new URL(`${base}${JSEARCH_PATH}`);
@@ -112,12 +120,25 @@ function pick(o: Obj, paths: string[]): unknown {
 }
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined);
 const strOrNull = (v: unknown) => str(v) ?? null;
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v.replace(/[,\s]/g, ""))) ? Number(v.replace(/[,\s]/g, "")) : null);
+const num = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v)
+    ? v
+    : typeof v === "string" && v.trim() && Number.isFinite(Number(v.replace(/[,\s]/g, "")))
+      ? Number(v.replace(/[,\s]/g, ""))
+      : null;
 const bool = (v: unknown) => (typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : null);
 
 /** Posted date as an ISO string, from an ISO/date string or a Unix timestamp (s or ms). */
 function postedIso(o: Obj): string | null {
-  const v = pick(o, ["job_posted_at_datetime_utc", "posted_at_datetime_utc", "job_posted_at_datetime", "date_posted", "posted_at", "job_posted_at_timestamp", "posted_at_timestamp"]);
+  const v = pick(o, [
+    "job_posted_at_datetime_utc",
+    "posted_at_datetime_utc",
+    "job_posted_at_datetime",
+    "date_posted",
+    "posted_at",
+    "job_posted_at_timestamp",
+    "posted_at_timestamp",
+  ]);
   if (typeof v === "number" && Number.isFinite(v)) return new Date(v < 1e12 ? v * 1000 : v).toISOString();
   if (typeof v === "string" && !Number.isNaN(Date.parse(v))) return new Date(v).toISOString();
   return null;
@@ -140,6 +161,7 @@ const FIELD_ALIASES = {
   job_max_salary: ["job_max_salary", "max_salary", "salary.max", "salary_max"],
   job_salary_period: ["job_salary_period", "salary_period", "salary.period"],
   job_salary_currency: ["job_salary_currency", "salary_currency", "salary.currency"],
+  job_salary_string: ["job_salary_string", "salary_string", "job_salary", "salary.text"],
   job_apply_link: ["job_apply_link", "apply_link", "job_google_link", "url"],
   job_publisher: ["job_publisher", "publisher", "source"],
   job_description: ["job_description", "description"],
@@ -166,11 +188,16 @@ export function mapJSearchJob(item: unknown): RawJob | null {
     job_is_remote: bool(g("job_is_remote")),
     job_posted_at_datetime_utc: postedIso(j),
     job_employment_type: strOrNull(g("job_employment_type")) ?? (Array.isArray(types) && typeof types[0] === "string" ? types[0] : null),
-    job_employment_types: Array.isArray(types) ? types.filter((x): x is string => typeof x === "string") : typeof types === "string" ? types.split(",").map((t) => t.trim()) : null,
+    job_employment_types: Array.isArray(types)
+      ? types.filter((x): x is string => typeof x === "string")
+      : typeof types === "string"
+        ? types.split(",").map((t) => t.trim())
+        : null,
     job_min_salary: num(g("job_min_salary")),
     job_max_salary: num(g("job_max_salary")),
     job_salary_period: strOrNull(g("job_salary_period")),
     job_salary_currency: strOrNull(g("job_salary_currency")),
+    job_salary_string: typeof g("job_salary_string") === "string" ? (g("job_salary_string") as string) : null,
     job_apply_link: str(g("job_apply_link")) ?? str(apply?.apply_link),
     job_publisher: str(g("job_publisher")) ?? str(apply?.publisher),
     job_description: str(g("job_description")),
@@ -189,13 +216,36 @@ export type JSearchParsed = { ok: true; jobs: RawJob[] } | { ok: false; error: s
 /** Turn a saved response into jobs, or an error. A non-200 status, status ≠ "OK" or a missing data array is an error — never "0 jobs". */
 export function parseJSearchResponse(httpStatus: number, body: unknown): JSearchParsed {
   const obj = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
-  const msg = obj ? str(obj.message) ?? str((obj.error as Record<string, unknown> | undefined)?.message) ?? (typeof obj.error === "string" ? obj.error : undefined) : typeof body === "string" ? body.slice(0, 160) : undefined;
-  if (httpStatus !== 200) return { ok: false, error: `JSearch HTTP ${httpStatus}${msg ? `: ${msg}` : ""}` };
-  if (!obj) return { ok: false, error: "JSearch returned a response that is not a JSON object" };
-  if (obj.status !== "OK") return { ok: false, error: `JSearch status ${JSON.stringify(obj.status ?? null)}${msg ? `: ${msg}` : ""}` };
+  const msg = obj
+    ? (str(obj.message) ?? str((obj.error as Record<string, unknown> | undefined)?.message) ?? (typeof obj.error === "string" ? obj.error : undefined))
+    : typeof body === "string"
+      ? body.slice(0, 160)
+      : undefined;
+  if (httpStatus !== 200)
+    return {
+      ok: false,
+      error: `JSearch HTTP ${httpStatus}${msg ? `: ${msg}` : ""}`,
+    };
+  if (!obj)
+    return {
+      ok: false,
+      error: "JSearch returned a response that is not a JSON object",
+    };
+  if (obj.status !== "OK")
+    return {
+      ok: false,
+      error: `JSearch status ${JSON.stringify(obj.status ?? null)}${msg ? `: ${msg}` : ""}`,
+    };
   const arr = jobsArray(obj);
-  if (!arr) return { ok: false, error: `JSearch response has no data array (keys: ${Object.keys(obj).join(", ") || "none"})` };
-  return { ok: true, jobs: arr.map(mapJSearchJob).filter((j): j is RawJob => j !== null) };
+  if (!arr)
+    return {
+      ok: false,
+      error: `JSearch response has no data array (keys: ${Object.keys(obj).join(", ") || "none"})`,
+    };
+  return {
+    ok: true,
+    jobs: arr.map(mapJSearchJob).filter((j): j is RawJob => j !== null),
+  };
 }
 
 /** Diagnostics for the debug button — shapes only, never the key or headers. */
@@ -211,7 +261,9 @@ export function describeJSearchResponse(httpStatus: number, body: unknown) {
     dataLength: data ? data.length : null,
     firstJobKeys: first && typeof first === "object" ? Object.keys(first as object) : [],
     /** Which of our fields the first job filled (true) or left empty (false). */
-    mappedFields: mapped ? Object.fromEntries(Object.entries(mapped).map(([k, v]) => [k, v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length)])) : null,
+    mappedFields: mapped
+      ? Object.fromEntries(Object.entries(mapped).map(([k, v]) => [k, v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length)]))
+      : null,
     bodyType: obj ? "object" : Array.isArray(body) ? "array" : typeof body,
   };
 }
@@ -239,7 +291,10 @@ export async function jsearchSearch(opts: JSearchParams): Promise<JSearchRawResp
   let res: Response;
   try {
     res = await fetch(buildJSearchUrl(opts), {
-      headers: { "x-rapidapi-key": jsearchConfig.apiKey, "x-rapidapi-host": HOST },
+      headers: {
+        "x-rapidapi-key": jsearchConfig.apiKey,
+        "x-rapidapi-host": HOST,
+      },
       signal: AbortSignal.timeout(25_000),
       cache: "no-store",
     });
@@ -256,7 +311,11 @@ export async function jsearchSearch(opts: JSearchParams): Promise<JSearchRawResp
     /* keep the text */
   }
   if (res.status === 429) {
-    throw new JSearchError("JSearch quota exceeded (429). The free plan allows 200 requests a month — try again after it resets, or check your RapidAPI plan.", 429, true);
+    throw new JSearchError(
+      "JSearch quota exceeded (429). The free plan allows 200 requests a month — try again after it resets, or check your RapidAPI plan.",
+      429,
+      true,
+    );
   }
   if (res.status === 401 || res.status === 403) {
     const parsed = parseJSearchResponse(res.status, body);

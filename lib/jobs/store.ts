@@ -1,7 +1,17 @@
 import "server-only";
 import { config } from "@/lib/config";
 import { getStore } from "@/lib/storage";
-import { DEFAULT_PROFILE, JOB_TYPES, WORK_SETUPS, jobRunSummary, type JobProfile, type JobRun, type JobRunSummary } from "./types";
+import {
+  DEFAULT_PROFILE,
+  JOB_TYPES,
+  WORK_SETUPS,
+  jobRunSummary,
+  type JobProfile,
+  type JobRun,
+  type JobRunSummary,
+  BIG_BRANDS_V2,
+  BRANDS_VERSION,
+} from "./types";
 
 // Job Finder persistence (Upstash Redis via the shared Store; in-memory fallback in dev).
 // Runs keep Google Places fields (phone/address) from enrichment, so they expire with the same
@@ -18,13 +28,23 @@ const runTtl = () => config.placesDataTtlDays * 86400;
 export async function getProfile(): Promise<JobProfile> {
   const saved = await getStore().getJson<Partial<JobProfile>>(PROFILE_KEY);
   const p = { ...DEFAULT_PROFILE, ...(saved ?? {}) };
+  // Merge built-in big-brand additions into a saved list once (names you removed later stay removed).
+  if (saved && (saved.brandsVersion ?? 1) < BRANDS_VERSION) {
+    const have = new Set(p.bigBrands.map((b) => b.toLowerCase()));
+    p.bigBrands = [...p.bigBrands, ...BIG_BRANDS_V2.filter((b) => !have.has(b.toLowerCase()))];
+    p.brandsVersion = BRANDS_VERSION;
+    await getStore().setJson(PROFILE_KEY, p);
+  }
   p.workSetups = p.workSetups.filter((w) => (WORK_SETUPS as readonly string[]).includes(w));
   p.jobTypes = p.jobTypes.filter((t) => (JOB_TYPES as readonly string[]).includes(t));
   return p;
 }
 
 export async function saveProfile(p: JobProfile): Promise<void> {
-  await getStore().setJson(PROFILE_KEY, p);
+  await getStore().setJson(PROFILE_KEY, {
+    ...p,
+    brandsVersion: BRANDS_VERSION,
+  });
 }
 
 export async function getJobRun(id: string): Promise<JobRun | null> {

@@ -49,8 +49,52 @@ export const TIER_VARIANT: Record<JobTier, "success" | "accent" | "default" | "v
   "Job C": "default",
   Recruiter: "violet",
   "Big brand": "warning",
+  "Job board": "outline",
   "Not enriched": "outline",
 };
+
+const LABEL_VARIANT: Record<JobCompany["label"], "outline" | "violet" | "warning" | "danger"> = {
+  SME: "outline",
+  Recruiter: "violet",
+  "Big brand": "warning",
+  "Job board": "danger",
+};
+const CONFIDENCE_VARIANT = {
+  High: "success",
+  Medium: "accent",
+  Low: "danger",
+} as const;
+
+function salaryLabel(j: JobCompany["topJob"]): string | null {
+  const lo = j.salaryMin;
+  const hi = j.salaryMax;
+  const f = (n: number) => n.toLocaleString("en-MY");
+  if (lo && hi && lo !== hi) return `RM ${f(lo)}–${f(hi)}/mo`;
+  const one = hi ?? lo ?? j.salaryMonthly;
+  return one ? `RM ${f(one)}/mo` : null;
+}
+
+function CompanyBadges({ c }: { c: JobCompany }) {
+  return (
+    <>
+      {c.confidence && (
+        <Badge variant={CONFIDENCE_VARIANT[c.confidence]} title="How sure we are the website, emails and contact belong to this company">
+          {c.confidence} match
+        </Badge>
+      )}
+      {c.needsCheck && (
+        <Badge variant="warning" title="No website could be matched to this company — check by hand">
+          Needs check
+        </Badge>
+      )}
+      {c.flags?.map((f) => (
+        <Badge key={f} variant="danger">
+          {f}
+        </Badge>
+      ))}
+    </>
+  );
+}
 
 export function JobRunView({ id }: { id: string }) {
   const [run, setRun] = useState<JobRun | null>(null);
@@ -97,7 +141,10 @@ export function JobRunView({ id }: { id: string }) {
         }
         const wait = 1000 * 2 ** (failures - 1);
         addLog(`Search step failed: ${msg} Retrying in ${wait / 1000}s (${failures}/${MAX_RETRIES}).`, "warn");
-        toast.error(msg, { id: "job-step", description: `Retry ${failures} of ${MAX_RETRIES}` });
+        toast.error(msg, {
+          id: "job-step",
+          description: `Retry ${failures} of ${MAX_RETRIES}`,
+        });
         await sleep(wait);
       }
     }
@@ -152,14 +199,14 @@ export function JobRunView({ id }: { id: string }) {
     }
   }
 
-  const queue = useMemo(() => (run ? run.companies.filter((c) => c.label !== "Big brand" && !c.enrich) : []), [run]);
+  const queue = useMemo(() => (run ? run.companies.filter((c) => c.label !== "Big brand" && c.label !== "Job board" && !c.enrich) : []), [run]);
 
   async function enrichAll() {
     if (!queue.length) return;
     bulkStop.current = false;
     const list = [...queue];
     setBulk({ done: 0, total: list.length });
-    addLog(`Enriching ${list.length} SME + Recruiter companies (big brands skipped).`, "info");
+    addLog(`Enriching ${list.length} SME + Recruiter companies (big brands and job boards skipped).`, "info");
     let ok = 0;
     for (let i = 0; i < list.length; i++) {
       if (bulkStop.current || !mounted.current) {
@@ -179,7 +226,10 @@ export function JobRunView({ id }: { id: string }) {
     try {
       const { run: r } = await apiFetch<{ run: JobRun }>(`/api/jobs/runs/${id}/reprocess`, { method: "POST" });
       setRun(r);
-      toast.success(`Re-processed — ${r.rawCount} jobs returned, ${r.postings.length} kept, ${r.filtered.length} filtered out, ${r.companies.length} companies (no requests used)`);
+      const changed = r.lastReprocess ? ` · ${r.lastReprocess.changed} companies changed, ${r.lastReprocess.removed} removed` : "";
+      toast.success(
+        `Re-processed — ${r.rawCount} jobs returned, ${r.postings.length} kept, ${r.filtered.length} filtered out, ${r.companies.length} companies${changed} (no requests used)`,
+      );
     } catch (e) {
       addLog(`Re-process failed: ${(e as Error).message}`, "error");
       toast.error((e as Error).message);
@@ -243,7 +293,8 @@ export function JobRunView({ id }: { id: string }) {
             {(run.errors?.length ?? 0) > 0 && (
               <button onClick={() => setTab("activity")} title="Show in Activity">
                 <Badge variant="danger">
-                  {run.errors!.length} search{run.errors!.length === 1 ? "" : "es"} failed
+                  {run.errors!.length} search
+                  {run.errors!.length === 1 ? "" : "es"} failed
                 </Badge>
               </button>
             )}
@@ -269,13 +320,23 @@ export function JobRunView({ id }: { id: string }) {
                 Resume
               </Button>
             )}
-            {!running && !run.demo && (run.rawSaved?.length ?? 0) > 0 && (
-              <Button variant="outline" onClick={reprocess} disabled={reprocessing || Boolean(bulk)} title="Rebuild from the saved JSearch responses (kept 24 hours) — no new requests">
+            {!running && !run.demo && ((run.rawSaved?.length ?? 0) > 0 || run.postings.length > 0) && (
+              <Button
+                variant="outline"
+                onClick={reprocess}
+                disabled={reprocessing || Boolean(bulk)}
+                title="Re-apply the current filters and matching rules to the saved JSearch responses (kept 7 days) and stored enrichment — no new requests"
+              >
                 {reprocessing ? <Loader2 className="animate-spin" /> : <RotateCcw />} Re-process saved results
               </Button>
             )}
             <Button asChild variant="accent" disabled={running}>
-              <a href={`/api/jobs/runs/${run.id}/export?format=xlsx`} download aria-disabled={running} className={cn(running && "pointer-events-none opacity-50")}>
+              <a
+                href={`/api/jobs/runs/${run.id}/export?format=xlsx`}
+                download
+                aria-disabled={running}
+                className={cn(running && "pointer-events-none opacity-50")}
+              >
                 <FileSpreadsheet /> Export .xlsx
               </a>
             </Button>
@@ -293,11 +354,15 @@ export function JobRunView({ id }: { id: string }) {
         }
       />
 
+      {run.lastReprocess && <ReprocessCard s={run.lastReprocess} />}
+
       {run.stopReason && run.status === "stopped" && (
         <div role="alert" className="mb-4 flex items-start gap-3 rounded-2xl border border-warning/40 bg-warning/10 p-4 text-sm">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
           <div>
-            <p className="font-medium">Search stopped at {run.cursor} of {run.queries.length}</p>
+            <p className="font-medium">
+              Search stopped at {run.cursor} of {run.queries.length}
+            </p>
             <p className="text-muted-foreground">{run.stopReason}</p>
           </div>
         </div>
@@ -306,7 +371,8 @@ export function JobRunView({ id }: { id: string }) {
       {(run.errors?.length ?? 0) > 0 && (
         <div role="alert" className="mb-4 rounded-2xl border border-danger/40 bg-danger/8 p-4 text-sm">
           <p className="flex items-center gap-2 font-medium text-danger">
-            <AlertTriangle className="size-4" /> {run.errors!.length} search{run.errors!.length === 1 ? "" : "es"} failed — these are errors, not &quot;0 jobs&quot;
+            <AlertTriangle className="size-4" /> {run.errors!.length} search
+            {run.errors!.length === 1 ? "" : "es"} failed — these are errors, not &quot;0 jobs&quot;
           </p>
           <ul className="mt-2 space-y-1">
             {run.errors!.slice(-8).map((e, i) => (
@@ -342,7 +408,6 @@ export function JobRunView({ id }: { id: string }) {
             <Stat icon={Copy} label="Duplicates" value={run.duplicates} />
             <Stat icon={Building2} label="Companies" value={run.companies.length} />
             <Stat icon={Globe} label="JSearch requests" value={run.demo ? "demo" : `${run.requestsUsed}`} />
-
           </div>
           {u && !run.demo && (
             <p className="text-xs text-muted-foreground">
@@ -363,7 +428,8 @@ export function JobRunView({ id }: { id: string }) {
                 <Sparkles className="size-4 text-link" /> Enrich companies
               </CardTitle>
               <CardDescription className="mt-1">
-                Google Places → website scan (hr@ / careers@ first) → Hunter → Snov.io. Uses your free-tier limits; big brands are skipped unless you enrich them one by one.
+                Google Places → website scan (hr@ / careers@ first) → Hunter → Snov.io. Uses your free-tier limits; big brands are skipped unless you enrich
+                them one by one.
               </CardDescription>
             </div>
             {bulk ? (
@@ -415,9 +481,18 @@ export function JobRunView({ id }: { id: string }) {
             role="tab"
             aria-selected={tab === k}
             onClick={() => setTab(k)}
-            className={cn("relative shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors", tab === k ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+            className={cn(
+              "relative shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+              tab === k ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
           >
-            {tab === k && <motion.span layoutId="job-tab" className="absolute inset-0 rounded-lg bg-card shadow-sm" transition={{ type: "spring", stiffness: 400, damping: 32 }} />}
+            {tab === k && (
+              <motion.span
+                layoutId="job-tab"
+                className="absolute inset-0 rounded-lg bg-card shadow-sm"
+                transition={{ type: "spring", stiffness: 400, damping: 32 }}
+              />
+            )}
             <span className="relative">{label}</span>
           </button>
         ))}
@@ -440,7 +515,12 @@ export function JobRunView({ id }: { id: string }) {
                   </Select>
                 </div>
                 {companies.length ? (
-                  <CompanyTable companies={companies} enriching={enriching} disabled={running || Boolean(bulk)} onEnrich={(c) => enrichOne(c, c.label === "Big brand")} />
+                  <CompanyTable
+                    companies={companies}
+                    enriching={enriching}
+                    disabled={running || Boolean(bulk)}
+                    onEnrich={(c) => enrichOne(c, c.label === "Big brand")}
+                  />
                 ) : (
                   <p className="p-8 text-center text-sm text-muted-foreground">{running ? "Companies appear as searches finish…" : "No companies match."}</p>
                 )}
@@ -455,7 +535,11 @@ export function JobRunView({ id }: { id: string }) {
                 <ol className="space-y-2 text-sm">
                   {log.map((l, i) => (
                     <li key={`${l.at}-${i}`} className="flex gap-3">
-                      <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{new Date(l.at).toLocaleTimeString("en-MY", { timeZone: "Asia/Kuala_Lumpur" })}</span>
+                      <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
+                        {new Date(l.at).toLocaleTimeString("en-MY", {
+                          timeZone: "Asia/Kuala_Lumpur",
+                        })}
+                      </span>
                       <span className={cn(l.level === "error" && "text-danger", l.level === "warn" && "text-warning")}>{l.msg}</span>
                     </li>
                   ))}
@@ -498,18 +582,51 @@ function ContactCell({ c }: { c: JobCompany }) {
           <Phone className="size-3" aria-hidden /> {e.phone}
         </p>
       )}
-      {!e.person && !e.inbox && !e.phone && <p className="text-muted-foreground">{e.notes.slice(-1)[0] ?? "Nothing found"}</p>}
+      {!e.person && !e.inbox && !e.phone && (
+        <p className="text-muted-foreground">{e.checks?.find((x) => x.includes("✗")) ?? e.notes.slice(-1)[0] ?? "Nothing found"}</p>
+      )}
+      {e.checks?.some((x) => x.includes("✗")) && (
+        <details className="text-muted-foreground">
+          <summary className="cursor-pointer select-none">Match checks</summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {e.checks.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
 
-function CompanyTable({ companies, enriching, disabled, onEnrich }: { companies: JobCompany[]; enriching: Set<string>; disabled: boolean; onEnrich: (c: JobCompany) => void }) {
-  const button = (c: JobCompany) => (
-    <Button size="sm" variant={c.enrich ? "ghost" : "outline"} onClick={() => onEnrich(c)} disabled={disabled || enriching.has(c.id)} title={c.label === "Big brand" ? "Big brands are skipped by default — this enriches it anyway" : undefined}>
-      {enriching.has(c.id) ? <Loader2 className="animate-spin" /> : <Sparkles />}
-      {c.enrich ? "Again" : "Enrich"}
-    </Button>
-  );
+function CompanyTable({
+  companies,
+  enriching,
+  disabled,
+  onEnrich,
+}: {
+  companies: JobCompany[];
+  enriching: Set<string>;
+  disabled: boolean;
+  onEnrich: (c: JobCompany) => void;
+}) {
+  const button = (c: JobCompany) =>
+    c.label === "Job board" ? (
+      <span className="text-xs text-muted-foreground" title="Job boards are not the employer — never enriched">
+        Not enriched
+      </span>
+    ) : (
+      <Button
+        size="sm"
+        variant={c.enrich ? "ghost" : "outline"}
+        onClick={() => onEnrich(c)}
+        disabled={disabled || enriching.has(c.id)}
+        title={c.label === "Big brand" ? "Big brands are skipped by default — this enriches it anyway" : undefined}
+      >
+        {enriching.has(c.id) ? <Loader2 className="animate-spin" /> : <Sparkles />}
+        {c.enrich ? "Again" : "Enrich"}
+      </Button>
+    );
   return (
     <>
       {/* Desktop */}
@@ -533,11 +650,23 @@ function CompanyTable({ companies, enriching, disabled, onEnrich }: { companies:
                 <td className="max-w-[220px] px-3 py-3">
                   <p className="font-medium">{c.name}</p>
                   <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <Badge variant={c.label === "SME" ? "outline" : c.label === "Recruiter" ? "violet" : "warning"}>{c.label}</Badge>
-                    {c.otherRoles > 0 && <span>+{c.otherRoles} more role{c.otherRoles === 1 ? "" : "s"}</span>}
+                    <Badge variant={LABEL_VARIANT[c.label]} title={c.labelReason}>
+                      {c.label}
+                    </Badge>
+                    <CompanyBadges c={c} />
+                    {c.otherRoles > 0 && (
+                      <span>
+                        +{c.otherRoles} more role{c.otherRoles === 1 ? "" : "s"}
+                      </span>
+                    )}
                   </p>
-                  {(c.enrich?.website ?? c.topJob.employerWebsite) && (
-                    <a href={c.enrich?.website ?? c.topJob.employerWebsite} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1 text-xs text-link hover:underline">
+                  {(c.enrich ? c.enrich.website : c.topJob.employerWebsite) && (
+                    <a
+                      href={c.enrich ? c.enrich.website : c.topJob.employerWebsite}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1 inline-flex items-center gap-1 text-xs text-link hover:underline"
+                    >
                       <Globe className="size-3" /> website
                     </a>
                   )}
@@ -569,7 +698,12 @@ function CompanyTable({ companies, enriching, disabled, onEnrich }: { companies:
                 <p className="font-medium">{c.name}</p>
                 <p className="mt-1 flex flex-wrap gap-1.5">
                   <Badge variant={TIER_VARIANT[c.tier]}>{c.tier}</Badge>
-                  {c.label !== c.tier && <Badge variant={c.label === "SME" ? "outline" : c.label === "Recruiter" ? "violet" : "warning"}>{c.label}</Badge>}
+                  {c.label !== c.tier && (
+                    <Badge variant={LABEL_VARIANT[c.label]} title={c.labelReason}>
+                      {c.label}
+                    </Badge>
+                  )}
+                  <CompanyBadges c={c} />
                   <ScoreChip score={c.score} />
                 </p>
               </div>
@@ -596,7 +730,13 @@ function JobLine({ c }: { c: JobCompany }) {
         <p className="font-medium">{j.title}</p>
       )}
       <p className="text-xs text-muted-foreground">
-        {[j.city ?? (j.isRemote ? "Remote" : j.location), WORK_SETUP_LABEL[j.workSetup], j.employmentType, j.salaryMonthly ? `RM ${j.salaryMonthly.toLocaleString("en-MY")}/mo` : null, j.postedAt ? formatMyDate(Date.parse(j.postedAt)) : null]
+        {[
+          j.city ?? (j.isRemote ? "Remote" : j.location),
+          WORK_SETUP_LABEL[j.workSetup],
+          j.employmentType,
+          salaryLabel(j),
+          j.postedAt ? formatMyDate(Date.parse(j.postedAt)) : null,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </p>
@@ -606,7 +746,11 @@ function JobLine({ c }: { c: JobCompany }) {
 
 function ScoreChip({ score }: { score: number }) {
   const tone = score >= 70 ? "bg-success/12 text-success" : score >= 45 ? "bg-brand-accent/15 text-link" : "bg-muted text-muted-foreground";
-  return <span className={cn("inline-flex min-w-9 justify-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums", tone)} title="Job score (0–100)">{score}</span>;
+  return (
+    <span className={cn("inline-flex min-w-9 justify-center rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums", tone)} title="Job score (0–100)">
+      {score}
+    </span>
+  );
 }
 
 function JobsTable({ run }: { run: JobRun }) {
@@ -644,7 +788,13 @@ function JobsTable({ run }: { run: JobRun }) {
                   {j.city ?? (j.isRemote ? "Remote" : j.location)} · {WORK_SETUP_LABEL[j.workSetup]}
                 </td>
                 <td className="px-3 py-2.5 text-muted-foreground">{j.employmentType ?? "—"}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{j.salaryMonthly ? j.salaryMonthly.toLocaleString("en-MY") : "—"}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {j.salaryMin && j.salaryMax && j.salaryMin !== j.salaryMax
+                    ? `${j.salaryMin.toLocaleString("en-MY")}–${j.salaryMax.toLocaleString("en-MY")}`
+                    : j.salaryMonthly
+                      ? j.salaryMonthly.toLocaleString("en-MY")
+                      : "—"}
+                </td>
                 <td className="px-3 py-2.5 text-right">
                   <ScoreChip score={j.score} />
                 </td>
@@ -695,5 +845,73 @@ function EmptyCard({ text }: { text: string }) {
         <Users className="size-6" aria-hidden /> {text}
       </CardContent>
     </Card>
+  );
+}
+
+function ReprocessCard({ s }: { s: NonNullable<JobRun["lastReprocess"]> }) {
+  const tiers = TIER_ORDER.filter((t) => (s.before.tiers[t] ?? 0) > 0 || (s.after.tiers[t] ?? 0) > 0);
+  const filtered = Object.entries(s.newlyFiltered).sort((a, b) => b[1] - a[1]);
+  return (
+    <details className="mb-4 rounded-2xl border bg-card p-4 text-sm" open>
+      <summary className="cursor-pointer select-none font-medium">
+        Last re-process · {formatMyDate(s.at)} — {s.changed} compan
+        {s.changed === 1 ? "y" : "ies"} changed, {s.removed} removed
+        {s.added ? `, ${s.added} added` : ""} · {s.responses ? `${s.responses} saved responses` : "from stored jobs"} · no requests used
+      </summary>
+      <div className="mt-3 grid gap-4 md:grid-cols-3">
+        <div>
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Tiers (before → after)</p>
+          <ul className="space-y-0.5 tabular-nums">
+            {tiers.map((t) => (
+              <li key={t} className="flex justify-between gap-3">
+                <span>{t}</span>
+                <span>
+                  {s.before.tiers[t] ?? 0} → <span className="font-medium">{s.after.tiers[t] ?? 0}</span>
+                </span>
+              </li>
+            ))}
+            <li className="flex justify-between gap-3 border-t pt-0.5">
+              <span>Companies</span>
+              <span>
+                {s.before.companies} → <span className="font-medium">{s.after.companies}</span>
+              </span>
+            </li>
+            <li className="flex justify-between gap-3">
+              <span>Jobs kept</span>
+              <span>
+                {s.before.kept} → <span className="font-medium">{s.after.kept}</span>
+              </span>
+            </li>
+          </ul>
+        </div>
+        <div>
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Newly filtered out</p>
+          {filtered.length ? (
+            <ul className="space-y-0.5 tabular-nums">
+              {filtered.map(([r, n]) => (
+                <li key={r} className="flex justify-between gap-3">
+                  <span className="truncate">{r}</span>
+                  <span>{n}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground">None</p>
+          )}
+        </div>
+        <div>
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Examples</p>
+          {s.examples.length ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-xs">
+              {s.examples.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground">No changes</p>
+          )}
+        </div>
+      </div>
+    </details>
   );
 }

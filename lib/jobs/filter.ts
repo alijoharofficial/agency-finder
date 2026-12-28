@@ -1,5 +1,6 @@
 // Job Finder: turn raw JSearch jobs into kept postings (with a score) or filtered-out rows (with a reason).
 // Pure functions — unit tested in tests/job-finder.test.ts.
+import { bigBrandSignal, languageCheck, parseSalaryString, roleCheck } from "./quality";
 import type { FilteredJob, JobPosting, JobProfile, JobType, WorkSetup } from "./types";
 
 /** The subset of a JSearch job we read (all fields optional — parsed defensively). */
@@ -25,6 +26,8 @@ export interface RawJob {
   job_max_salary?: number | null;
   job_salary_period?: string | null;
   job_salary_currency?: string | null;
+  /** Free-text salary, e.g. "RM 4,000-5,000 a month". */
+  job_salary_string?: string | null;
 }
 
 const lc = (s: string | null | undefined) => (s ?? "").toLowerCase();
@@ -41,7 +44,10 @@ export function monthlySalary(amount: number, period: string | null | undefined)
   return amount;
 }
 
-export function employmentType(raw: RawJob): { label?: string; type?: JobType } {
+export function employmentType(raw: RawJob): {
+  label?: string;
+  type?: JobType;
+} {
   const t = lc(raw.job_employment_type || raw.job_employment_types?.[0]).replace(/[\s_-]/g, "");
   if (!t) return {};
   if (t.includes("fulltime")) return { label: "Full-time", type: "full-time" };
@@ -67,7 +73,8 @@ function isMalaysia(raw: RawJob): boolean {
 }
 
 /** States that count as "around KL" on their own (job_city is often empty). */
-const AREA_STATE_RE = /^(?:kuala lumpur|selangor|putrajaya|federal territory of (?:kuala lumpur|putrajaya)|wilayah persekutuan(?: kuala lumpur| putrajaya)?|w\.?\s?p\.?(?: kuala lumpur| putrajaya)?)$/;
+const AREA_STATE_RE =
+  /^(?:kuala lumpur|selangor|putrajaya|federal territory of (?:kuala lumpur|putrajaya)|wilayah persekutuan(?: kuala lumpur| putrajaya)?|w\.?\s?p\.?(?: kuala lumpur| putrajaya)?)$/;
 const norm = (s: string | null | undefined) => lc(s).replace(/\s+/g, " ").trim();
 
 /**
@@ -160,7 +167,16 @@ function daysAgo(iso: string | undefined, now: number): number | undefined {
  * Score 0–100:
  * title match up to 40 · skill words up to 30 (6 each) · posted ≤3 days 15 / ≤7 days 10 / ≤14 days 5 · salary given 15.
  */
-export function scoreJob(p: { title: string; descriptionFull: string; postedAt?: string; salaryMonthly?: number }, targets: string[], now = Date.now()): number {
+export function scoreJob(
+  p: {
+    title: string;
+    descriptionFull: string;
+    postedAt?: string;
+    salaryMonthly?: number;
+  },
+  targets: string[],
+  now = Date.now(),
+): number {
   const t = titleScore(p.title, targets);
   const skills = Math.min(30, skillHits(p.descriptionFull).length * 6);
   const d = daysAgo(p.postedAt, now);
@@ -181,30 +197,60 @@ export function evaluateJob(raw: RawJob, profile: JobProfile, query: { q: string
   const full = raw.job_description ?? "";
   const loc = locationCheck(raw, profile.areas, query.remote);
   const base = { jobId, title, employer, location: loc.where || undefined };
-  if (!loc.ok) return { filtered: { ...base, reason: `Outside area (${loc.where || "no location"})` } };
+  if (!loc.ok)
+    return {
+      filtered: {
+        ...base,
+        reason: `Outside area (${loc.where || "no location"})`,
+      },
+    };
 
-  const amount = raw.job_max_salary ?? raw.job_min_salary ?? undefined;
+  const role = roleCheck(title);
+  if (role) return { filtered: { ...base, reason: role } };
+  const lang = languageCheck(title, full);
+  if (lang) return { filtered: { ...base, reason: lang } };
+
+  // Pay: numeric fields first, else the salary text. Compared on the max (else min), in RM only.
   const currency = lc(raw.job_salary_currency);
-  const monthly = amount && amount > 0 ? Math.round(monthlySalary(amount, raw.job_salary_period)) : undefined;
-  const inRm = !currency || currency === "myr" || currency === "rm";
+  let inRm = !currency || currency === "myr" || currency === "rm";
+  let minM = raw.job_min_salary && raw.job_min_salary > 0 ? Math.round(monthlySalary(raw.job_min_salary, raw.job_salary_period)) : undefined;
+  let maxM = raw.job_max_salary && raw.job_max_salary > 0 ? Math.round(monthlySalary(raw.job_max_salary, raw.job_salary_period)) : undefined;
+  const parsed = minM === undefined && maxM === undefined ? parseSalaryString(raw.job_salary_string) : null;
+  if (parsed) {
+    minM = parsed.min;
+    maxM = parsed.max;
+    inRm = parsed.currency === "MYR";
+  }
+  const monthly = maxM ?? minM;
   if (monthly !== undefined && inRm && monthly < profile.minMonthlyPay) {
-    return { filtered: { ...base, reason: `Pay below RM ${profile.minMonthlyPay.toLocaleString("en-MY")} (≈ RM ${monthly.toLocaleString("en-MY")}/month)` } };
+    return {
+      filtered: {
+        ...base,
+        reason: `Pay below RM ${profile.minMonthlyPay.toLocaleString("en-MY")} (≈ RM ${monthly.toLocaleString("en-MY")}/month)`,
+      },
+    };
   }
 
   const et = employmentType(raw);
-  if (et.type && !profile.jobTypes.includes(et.type)) return { filtered: { ...base, reason: `${et.label} not in your job types` } };
+  if (et.type && !profile.jobTypes.includes(et.type))
+    return {
+      filtered: { ...base, reason: `${et.label} not in your job types` },
+    };
   const setup = workSetup(raw);
-  if (!profile.workSetups.includes(setup)) return { filtered: { ...base, reason: `${setup} roles not in your work setups` } };
+  if (!profile.workSetups.includes(setup))
+    return {
+      filtered: { ...base, reason: `${setup} roles not in your work setups` },
+    };
 
   const irrelevant = relevanceCheck(title, full);
   if (irrelevant) return { filtered: { ...base, reason: irrelevant } };
 
-  const postedAt =
-    raw.job_posted_at_datetime_utc ?? (raw.job_posted_at_timestamp ? new Date(raw.job_posted_at_timestamp * 1000).toISOString() : undefined);
+  const postedAt = raw.job_posted_at_datetime_utc ?? (raw.job_posted_at_timestamp ? new Date(raw.job_posted_at_timestamp * 1000).toISOString() : undefined);
   const salaryText =
-    raw.job_min_salary || raw.job_max_salary
+    raw.job_salary_string?.trim() ||
+    (raw.job_min_salary || raw.job_max_salary
       ? `${[raw.job_min_salary, raw.job_max_salary].filter(Boolean).join("–")} ${raw.job_salary_currency ?? "MYR"}${raw.job_salary_period ? ` / ${lc(raw.job_salary_period)}` : ""}`
-      : undefined;
+      : undefined);
   const posting: JobPosting = {
     jobId,
     title,
@@ -218,6 +264,8 @@ export function evaluateJob(raw: RawJob, profile: JobProfile, query: { q: string
     postedAt,
     employmentType: et.label,
     salaryMonthly: inRm ? monthly : undefined,
+    salaryMin: inRm ? minM : undefined,
+    salaryMax: inRm ? maxM : undefined,
     salaryText,
     applyLink: raw.job_apply_link || undefined,
     publisher: raw.job_publisher || undefined,
@@ -226,7 +274,17 @@ export function evaluateJob(raw: RawJob, profile: JobProfile, query: { q: string
     query: query.q,
     recruiterHint: RECRUITER_TEXT_RE.test(full) || undefined,
     companyType: raw.employer_company_type || undefined,
+    bigHint: bigBrandSignal(employer, full) ?? undefined,
   };
-  posting.score = scoreJob({ title, descriptionFull: full, postedAt, salaryMonthly: posting.salaryMonthly }, profile.targetTitles, now);
+  posting.score = scoreJob(
+    {
+      title,
+      descriptionFull: full,
+      postedAt,
+      salaryMonthly: posting.salaryMonthly,
+    },
+    profile.targetTitles,
+    now,
+  );
   return { kept: posting };
 }

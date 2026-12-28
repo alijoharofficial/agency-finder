@@ -197,17 +197,28 @@ Find companies hiring for your skills near Kuala Lumpur, then pitch yourself to 
 ### 2. Filter (each removed job shows its reason in **Filtered out**)
 
 - **Location:** kept if the city/state matches your area list (KL, PJ, Subang Jaya, Shah Alam, Cyberjaya, Putrajaya, Puchong, Cheras, Kajang, Klang, Ampang, Bangsar, Mont Kiara, Damansara, Sri Petaling, Bukit Jalil, Seri Kembangan), or the job is remote in Malaysia.
-- **Pay:** converted to monthly (hour × 176, day × 22, week × 4.33, year ÷ 12). Removed if below RM 3,000; jobs without a salary are kept.
+- **Role:** titles with intern(ship), engineer, developer, programmer, software, QA, trainer, procurement, sourcing, finance, investment, key account, foodservice or cloud are removed.
+- **Language:** removed when the title or description requires Mandarin / Chinese, Cantonese, Thai, Japanese, Korean, Vietnamese or Bahasa Indonesia (fluent / native / speaker / required). "An advantage" is kept.
+- **Pay:** converted to monthly (hour × 176, day × 22, week × 4.33, year ÷ 12). Uses the salary fields, else `job_salary_string` ("RM 4,000-5,000 a month", "MYR 60K a year"). Removed if below RM 3,000; jobs without a salary are kept.
 - **Relevance:** Project Manager / Account Manager need a digital or marketing context. Construction, engineering, property, facilities and banking-sales roles are removed. Internships are removed unless your profile includes them.
 - **Score 0–100:** title match (40), skill words (30), recency (15), salary given (15).
 
 ### 3. Group
 
-Duplicate `job_id`s are removed. Jobs are grouped by normalised company name (Sdn Bhd / Bhd / (M) stripped); the top-scoring job is kept and the other roles counted. Labels: **Recruiter**, **Big brand** (editable list in Settings: Shopee, Lazada, ZALORA, Grab, Astro, Maybank, CIMB, Petronas, AirAsia, Celcom, Maxis, Digi, TM) or **SME**. JSearch does not give headcount, so "500+ staff" is covered by the list.
+Duplicate `job_id`s are removed. Jobs are grouped by normalised company name (Sdn Bhd / Bhd / (M) stripped); the top-scoring job is kept and the other roles counted. Labels: **Job board** (foundit, JobStreet, Jobstore, Maukerja, Hiredly — never enriched), **Recruiter**, **Big brand** (editable list in Settings — multinationals and 500+ staff firms such as Accenture, EY, Deloitte, PwC, KPMG, WPP, Nestle, Grab, Shopee, Maybank…; also any public-listed "Berhad" or a post that says multinational / Fortune 500 / 500+ employees / offices in N countries) or **SME**. New built-in brands are merged into a saved list once.
 
 ### 4. Enrich (per company, or "Enrich all SME + Recruiter")
 
 Google Places Text Search `"<company> Kuala Lumpur"` (website, phone, address, Maps link; uses the same Google caps) → website scan → Hunter Domain Search → Snov.io. Inbox order: hr@ / careers@ / jobs@ / talent@, then named people, then hello@ / info@ / contact@, then sales@ / admin@; billing@ never. Contact order: marketing leads, then HR / talent, then founder / CEO / MD. Big brands are skipped unless you enrich one yourself. Every paid call goes through the same monthly credit ledger as Agency Finder.
+
+**Matching rules** (so contacts belong to the right company):
+- A website is kept only if it is the job post's `employer_website`, or its domain or page title matches the company name (≥ 70 % of the name's words). Otherwise it is left empty and marked **Needs check**; Hunter and Snov.io are not called for it.
+- Emails are kept only on the website's domain (free-mail such as gmail only when found on that website).
+- A decision maker is kept only with a company-domain email, a real first and last name (no "John Doe", "Job Opportunities", "Talent Acquisition"…) and a hiring title (no investor relations, PR, chairman, global/group president, or another company in the title).
+- **Match confidence** High / Medium / Low. Low → tier Job C, status Hold.
+- **Already in agency outreach:** before export, company domains and emails are compared with every Agency Finder run in Upstash; matches get the flag and status Hold.
+
+**Re-process saved results** re-applies all of this to the saved JSearch responses (kept 7 days; older runs fall back to the stored jobs) and to the stored enrichment — no JSearch, Google, Hunter or Snov.io calls — and shows the tier counts before → after and how many companies changed.
 
 ### 5. Tiers and export
 
@@ -215,9 +226,10 @@ Google Places Text Search `"<company> Kuala Lumpur"` (website, phone, address, M
 | --- | --- |
 | Job A | Verified decision-maker email |
 | Job B | Unverified decision-maker, or an hr@ / careers@ inbox |
-| Job C | Only info@ (or similar) or a phone number |
+| Job C | Only info@ (or similar) or a phone number, or a Low match confidence |
 | Recruiter | Recruitment agency |
 | Big brand | Apply through the job link only |
+| Job board | The poster is a job board, not the employer |
 
 **Export .xlsx** (`resource-pitcher-jobs-YYYY-MM-DD.xlsx`): **Summary** (counts per tier and job type), **Jobs** (all kept companies by score), **Filtered out** (job, company, reason) and **Leads** with exactly these columns:
 

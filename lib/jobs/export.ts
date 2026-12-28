@@ -3,7 +3,7 @@ import ExcelJS from "exceljs";
 import { PDPA_NOTE } from "@/lib/export";
 import { splitName } from "@/lib/crawler/people";
 import { jobEmailRank } from "./group";
-import { TIER_ORDER, WORK_SETUP_LABEL, type JobCompany, type JobProfile, type JobRun } from "./types";
+import { AGENCY_DUPLICATE_FLAG, TIER_ORDER, WORK_SETUP_LABEL, type JobCompany, type JobProfile, type JobRun } from "./types";
 
 /** Leads tab columns — exact names and order for the outreach sheet. */
 export const LEAD_COLUMNS = [
@@ -31,22 +31,38 @@ export function personalLine(company: string, jobTitle: string): string {
 }
 
 /** The email a company's lead row uses: the decision-maker's, else the best role inbox. */
-export function leadContact(c: JobCompany): { email?: string; firstName: string } {
+export function leadContact(c: JobCompany): {
+  email?: string;
+  firstName: string;
+} {
   const e = c.enrich;
   const team = `${c.name} team`;
   if (e?.person?.email) {
     const first = splitName(e.person.name)?.first;
-    return { email: e.person.email, firstName: first ? first.replace(/(^|[-'\s])(\p{L})/gu, (_m, a: string, b: string) => a + b.toUpperCase()) : team };
+    return {
+      email: e.person.email,
+      firstName: first ? first.replace(/(^|[-'\s])(\p{L})/gu, (_m, a: string, b: string) => a + b.toUpperCase()) : team,
+    };
   }
   // Inboxes (hr@, careers@, info@…) are greeted as "<Company> team".
-  return { email: e?.inbox ?? e?.emails.find((x) => jobEmailRank(x) !== null), firstName: team };
+  return {
+    email: e?.inbox ?? e?.emails.find((x) => jobEmailRank(x) !== null),
+    firstName: team,
+  };
 }
 
-/** One lead per company that has an email. Active for Job A / Job B, Hold for the rest. */
+/** Active only for Job A / Job B with a confident match that is not already in agency outreach. */
+export function leadStatus(c: JobCompany): "Active" | "Hold" {
+  if (c.confidence === "Low" || c.needsCheck || c.flags?.includes(AGENCY_DUPLICATE_FLAG)) return "Hold";
+  return c.tier === "Job A" || c.tier === "Job B" ? "Active" : "Hold";
+}
+
+/** One lead per company that has an email (job boards never). Active for Job A / Job B, Hold for the rest. */
 export function buildLeads(run: JobRun): LeadRow[] {
   return [...run.companies]
     .sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) || b.score - a.score)
     .flatMap((c) => {
+      if (c.label === "Job board") return [];
       const { email, firstName } = leadContact(c);
       if (!email) return [];
       const j = c.topJob;
@@ -56,7 +72,7 @@ export function buildLeads(run: JobRun): LeadRow[] {
           email,
           agency: c.name,
           personal_line: personalLine(c.name, j.title),
-          status: c.tier === "Job A" || c.tier === "Job B" ? "Active" : "Hold",
+          status: leadStatus(c),
           last_step: 0,
           thread_id: "",
           last_sent: "",
@@ -81,11 +97,18 @@ export function buildEmailsCsv(run: JobRun): string {
 function styleHeader(ws: ExcelJS.Worksheet) {
   const row = ws.getRow(1);
   row.font = { bold: true, color: { argb: "FFFFFFFF" } };
-  row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0B1B3A" } };
+  row.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FF0B1B3A" },
+  };
   row.alignment = { vertical: "middle" };
   row.height = 22;
   ws.views = [{ state: "frozen", ySplit: 1 }];
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columnCount } };
+  ws.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: 1, column: ws.columnCount },
+  };
 }
 
 export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<Buffer> {
@@ -112,6 +135,11 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
   s.addRow(["Companies per tier", "Count"]).font = { bold: true };
   for (const t of TIER_ORDER) s.addRow([t, run.companies.filter((c) => c.tier === t).length]);
   s.addRow([]);
+  s.addRow(["Match confidence (enriched)", "Count"]).font = { bold: true };
+  for (const m of ["High", "Medium", "Low"] as const) s.addRow([m, run.companies.filter((c) => c.confidence === m).length]);
+  s.addRow(["Needs check (no matching website)", run.companies.filter((c) => c.needsCheck).length]);
+  s.addRow([AGENCY_DUPLICATE_FLAG, run.companies.filter((c) => c.flags?.includes(AGENCY_DUPLICATE_FLAG)).length]);
+  s.addRow([]);
   s.addRow(["Kept jobs per job type", "Count"]).font = { bold: true };
   const types = new Map<string, number>();
   for (const p of run.postings) types.set(p.employmentType ?? "Not stated", (types.get(p.employmentType ?? "Not stated") ?? 0) + 1);
@@ -126,7 +154,11 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
   j.columns = [
     { header: "Company", key: "company", width: 30 },
     { header: "Label", key: "label", width: 11 },
+    { header: "Label reason", key: "labelReason", width: 26 },
     { header: "Tier", key: "tier", width: 12 },
+    { header: "Match confidence", key: "confidence", width: 12 },
+    { header: "Lead status", key: "status", width: 10 },
+    { header: "Flags", key: "flags", width: 26 },
     { header: "Score", key: "score", width: 8 },
     { header: "Job title", key: "title", width: 34 },
     { header: "Other open roles", key: "other", width: 10 },
@@ -135,7 +167,9 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
     { header: "Work setup", key: "setup", width: 11 },
     { header: "Posted", key: "posted", width: 12 },
     { header: "Job type", key: "type", width: 12 },
-    { header: "Salary (RM / month)", key: "salary", width: 12 },
+    { header: "Salary min (RM / month)", key: "salaryMin", width: 12 },
+    { header: "Salary max (RM / month)", key: "salaryMax", width: 12 },
+    { header: "Salary (as posted)", key: "salaryText", width: 22 },
     { header: "Apply link", key: "apply", width: 40 },
     { header: "Publisher", key: "publisher", width: 16 },
     { header: "Job ID", key: "jobId", width: 22 },
@@ -150,6 +184,7 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
     { header: "Contact LinkedIn", key: "dmLinkedin", width: 30 },
     { header: "Best inbox", key: "inbox", width: 28 },
     { header: "All emails", key: "emails", width: 40 },
+    { header: "Match checks", key: "checks", width: 60 },
     { header: "Description (first 300 chars)", key: "desc", width: 60 },
   ];
   for (const c of [...run.companies].sort((a, b) => b.score - a.score)) {
@@ -158,7 +193,11 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
     j.addRow({
       company: c.name,
       label: c.label,
+      labelReason: c.labelReason ?? "",
       tier: c.tier,
+      confidence: c.confidence ?? "",
+      status: c.label === "Job board" ? "" : leadStatus(c),
+      flags: [...(c.needsCheck ? ["Needs check"] : []), ...(c.flags ?? [])].join("; "),
       score: c.score,
       title: p.title,
       other: c.otherRoles,
@@ -167,11 +206,13 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
       setup: WORK_SETUP_LABEL[p.workSetup],
       posted: p.postedAt?.slice(0, 10) ?? "",
       type: p.employmentType ?? "",
-      salary: p.salaryMonthly ?? "",
+      salaryMin: p.salaryMin ?? (p.salaryMax === undefined ? (p.salaryMonthly ?? "") : ""),
+      salaryMax: p.salaryMax ?? "",
+      salaryText: p.salaryText ?? "",
       apply: p.applyLink ? { text: p.applyLink, hyperlink: p.applyLink } : "",
       publisher: p.publisher ?? "",
       jobId: p.jobId,
-      website: e?.website ?? p.employerWebsite ?? "",
+      website: e ? (e.website ?? "") : (p.employerWebsite ?? ""),
       phone: e?.phone ?? "",
       address: e?.address ?? "",
       maps: e?.mapsUrl ? { text: e.mapsUrl, hyperlink: e.mapsUrl } : "",
@@ -182,6 +223,7 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
       dmLinkedin: e?.person?.linkedin ?? "",
       inbox: e?.inbox ?? "",
       emails: e?.emails.join("; ") ?? "",
+      checks: e?.checks?.join(" · ") ?? "",
       desc: p.description,
     });
   }
@@ -196,12 +238,23 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
     { header: "Reason", key: "reason", width: 60 },
     { header: "Job ID", key: "jobId", width: 22 },
   ];
-  for (const x of run.filtered) f.addRow({ job: x.title, company: x.employer, location: x.location ?? "", reason: x.reason, jobId: x.jobId });
+  for (const x of run.filtered)
+    f.addRow({
+      job: x.title,
+      company: x.employer,
+      location: x.location ?? "",
+      reason: x.reason,
+      jobId: x.jobId,
+    });
   styleHeader(f);
 
   // Leads (exact headers)
   const l = wb.addWorksheet("Leads");
-  l.columns = LEAD_COLUMNS.map((k) => ({ header: k, key: k, width: k === "personal_line" ? 70 : k === "job_link" ? 40 : 18 }));
+  l.columns = LEAD_COLUMNS.map((k) => ({
+    header: k,
+    key: k,
+    width: k === "personal_line" ? 70 : k === "job_link" ? 40 : 18,
+  }));
   for (const r of leads) l.addRow(r);
   styleHeader(l);
 

@@ -99,6 +99,20 @@ async function loadRobots(origin: string): Promise<RobotsChecker> {
 }
 
 /** Homepage URLs to try: as given, https, www ↔ non-www, then plain http. */
+/** Homepage <title> (or og:site_name), entity-decoded, max 200 chars. */
+function decodeTitle(html: string): string | undefined {
+  const raw = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? html.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)/i)?.[1];
+  if (!raw) return undefined;
+  const t = raw
+    .replace(/&amp;/g, "&")
+    .replace(/&#0?39;|&apos;|&rsquo;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCharCode(Number(n)))
+    .replace(/\s+/g, " ")
+    .trim();
+  return t ? t.slice(0, 200) : undefined;
+}
+
 export function homepageVariants(website: string): string[] {
   let u: URL;
   try {
@@ -228,6 +242,7 @@ export async function scanWebsite(website: string): Promise<ScanResult> {
     people: withEmails.slice(0, 10),
     site: {
       pagesChecked,
+      title: decodeTitle(home.html),
       httpStatus: home.status,
       finalUrl: home.url,
       reason,

@@ -4,7 +4,7 @@ import { config, currentMonthKey } from "@/lib/config";
 import { checkMx } from "@/lib/crawler/mx";
 import { applyPattern, splitName } from "@/lib/crawler/people";
 import { scanWebsite } from "@/lib/crawler/scan";
-import { baseDomain, FREE_MAIL_DOMAINS, hostOf } from "@/lib/crawler/extract";
+import { baseDomain, hostOf } from "@/lib/crawler/extract";
 import { gated } from "@/lib/enrich/job";
 import { providerConfigured } from "@/lib/enrich/ledger";
 import { hunterDomainSearch, type FoundEmail } from "@/lib/enrich/providers/hunter";
@@ -17,15 +17,41 @@ import { getStore } from "@/lib/storage";
 import { DEFAULT_CENTER, emptyJobStats, type DmEmailStatus, type EmailPattern } from "@/lib/types";
 import { demoCompanySite, demoJobs } from "./demo";
 import { evaluateJob, type RawJob } from "./filter";
-import { companyTier, groupCompanies, jobEmailRank, jobTitleRank, rankJobEmails } from "./group";
+import { flagAgencyDuplicates, loadAgencyIndex, type AgencyIndex } from "./agency-index";
+import { applyEnrichment, groupCompanies, jobEmailRank, jobTitleRank, rankJobEmails } from "./group";
+import {
+  bigBrandSignal,
+  emailDomain,
+  isJobBoardDomain,
+  languageCheck,
+  roleCheck,
+  isRealPersonName,
+  NEVER_ENRICH,
+  titleProblem,
+  tokenMatch,
+  websiteMatch,
+} from "./quality";
 import { JSearchError, jsearchConfig, jsearchSearch, jsearchUsage, parseJSearchResponse, type JSearchRawResponse } from "./jsearch";
 import { getJobRun, getProfile, saveJobRun } from "./store";
-import { buildQueries, type CompanyEnrichment, type CompanyPerson, type DatePosted, type JobCompany, type JobProfile, type JobQuery, type JobRun } from "./types";
+import {
+  buildQueries,
+  type CompanyEnrichment,
+  type CompanyPerson,
+  type EnrichmentFindings,
+  type DatePosted,
+  type JobCompany,
+  type JobPosting,
+  type JobProfile,
+  type JobQuery,
+  type JobRun,
+  type JobTier,
+} from "./types";
 
 const LOCK_TTL_S = 70;
 const lockKey = (id: string) => `jobs:${id}`;
 /** Raw JSearch responses, kept 24 h so a run can be re-processed without new API calls. */
-const RAW_TTL_S = 24 * 3600;
+/** Raw JSearch responses are kept 7 days so a run can be re-processed with new rules (no new requests). */
+const RAW_TTL_S = 7 * 24 * 3600;
 export const rawKey = (id: string, index: number) => `jobs:raw:${id}:${index}`;
 
 export interface SavedRawResponse extends JSearchRawResponse {
@@ -61,7 +87,13 @@ async function mustGet(id: string): Promise<JobRun> {
 }
 
 /** Create a run after checking its request count against what's left of the monthly JSearch allowance. */
-export async function createJobRun(input: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted; employmentTypes?: string[]; debug?: boolean }): Promise<JobRun> {
+export async function createJobRun(input: {
+  keywords: string[];
+  remoteQueries: string[];
+  datePosted: DatePosted;
+  employmentTypes?: string[];
+  debug?: boolean;
+}): Promise<JobRun> {
   const queries = buildQueries(input.keywords, input.remoteQueries);
   if (!queries.length) throw new RunError("Add at least one keyword or remote search.");
   const demo = !jsearchConfig.configured;
@@ -81,7 +113,12 @@ export async function createJobRun(input: { keywords: string[]; remoteQueries: s
     updatedAt: now,
     status: "running",
     demo,
-    params: { keywords: input.keywords, remoteQueries: input.remoteQueries, datePosted: input.datePosted, employmentTypes: input.employmentTypes?.length ? input.employmentTypes : undefined },
+    params: {
+      keywords: input.keywords,
+      remoteQueries: input.remoteQueries,
+      datePosted: input.datePosted,
+      employmentTypes: input.employmentTypes?.length ? input.employmentTypes : undefined,
+    },
     queries,
     errors: [],
     rawSaved: [],
@@ -95,7 +132,10 @@ export async function createJobRun(input: { keywords: string[]; remoteQueries: s
     filtered: [],
     companies: [],
   };
-  log(run, `Created: ${queries.length} searches (${queries.filter((q) => q.remote).length} remote), posted in the ${input.datePosted === "3days" ? "last 3 days" : `last ${input.datePosted}`}${demo ? " — demo data (JSEARCH_API_KEY not set)" : ""}.`);
+  log(
+    run,
+    `Created: ${queries.length} searches (${queries.filter((q) => q.remote).length} remote), posted in the ${input.datePosted === "3days" ? "last 3 days" : `last ${input.datePosted}`}${demo ? " — demo data (JSEARCH_API_KEY not set)" : ""}.`,
+  );
   await saveJobRun(run);
   return run;
 }
@@ -120,7 +160,12 @@ export async function stepJobRun(id: string): Promise<JobRun> {
         await new Promise((r) => setTimeout(r, 400));
         raws = demoJobs(query.q);
       } else {
-        const res = await jsearchSearch({ query: query.q, datePosted: run.params.datePosted, remote: query.remote, employmentTypes: run.params.employmentTypes });
+        const res = await jsearchSearch({
+          query: query.q,
+          datePosted: run.params.datePosted,
+          remote: query.remote,
+          employmentTypes: run.params.employmentTypes,
+        });
         run.requestsUsed++;
         await saveRaw(run, index, query, res);
         const parsed = parseJSearchResponse(res.httpStatus, res.body);
@@ -163,7 +208,12 @@ export async function stepJobRun(id: string): Promise<JobRun> {
 
 async function saveRaw(run: JobRun, index: number, query: JobQuery, res: JSearchRawResponse) {
   try {
-    const rec: SavedRawResponse = { ...res, at: Date.now(), q: query.q, remote: query.remote };
+    const rec: SavedRawResponse = {
+      ...res,
+      at: Date.now(),
+      q: query.q,
+      remote: query.remote,
+    };
     await getStore().setJson(rawKey(run.id, index), rec, RAW_TTL_S);
     run.rawSaved = [...new Set([...(run.rawSaved ?? []), index])].sort((x, y) => x - y);
   } catch (err) {
@@ -218,6 +268,7 @@ function ingest(run: JobRun, raws: RawJob[], query: JobQuery, profile: JobProfil
  * profile, regroup. Enrichment already done for a company is kept.
  */
 export async function reprocessJobRun(id: string): Promise<JobRun> {
+  const agencies = await loadAgencyIndex(true).catch(() => null);
   return withLock(id, async () => {
     const run = await mustGet(id);
     if (run.status === "running") throw new RunError("This run is still searching — stop it or let it finish first.", 409);
@@ -226,9 +277,34 @@ export async function reprocessJobRun(id: string): Promise<JobRun> {
     const indexes = (run.rawSaved ?? []).filter((i) => i < run.queries.length);
     const saved = await Promise.all(indexes.map((i) => getSavedRaw(run.id, i)));
     const available = saved.filter((r): r is SavedRawResponse => r !== null);
-    if (!available.length) throw new RunError("No saved responses for this run — they are kept for 24 hours after each search.", 404);
+    if (!available.length && !run.postings.length) throw new RunError("Nothing to re-process — no saved responses and no kept jobs.", 404);
 
+    const before = snapshot(run);
+    const filteredBefore = new Set(run.filtered.map((f) => f.jobId));
     const previous = run.companies;
+    if (!available.length) {
+      // Saved responses expired: re-check the stored jobs (title + first 300 chars of the description) instead.
+      log(run, "Saved responses expired — re-checking the stored jobs instead (no new JSearch requests).", "warn");
+      const keep: JobPosting[] = [];
+      for (const p of run.postings) {
+        const reason = roleCheck(p.title) ?? languageCheck(p.title, p.description ?? "");
+        if (reason)
+          run.filtered.push({
+            jobId: p.jobId,
+            title: p.title,
+            employer: p.employer,
+            location: p.city ?? p.location,
+            reason,
+          });
+        else
+          keep.push({
+            ...p,
+            bigHint: p.bigHint ?? bigBrandSignal(p.employer, p.description ?? "") ?? undefined,
+          });
+      }
+      run.postings = keep;
+      return finishReprocess(run, profile, previous, before, filteredBefore, agencies, 0);
+    }
     run.postings = [];
     run.filtered = [];
     run.companies = [];
@@ -249,12 +325,118 @@ export async function reprocessJobRun(id: string): Promise<JobRun> {
       }
       ingest(run, parsed.jobs, query, profile, `Saved ${indexes[n] + 1}/${run.queries.length}`);
     }
+    return finishReprocess(run, profile, previous, before, filteredBefore, agencies, available.length);
+  });
+}
+
+async function finishReprocess(
+  run: JobRun,
+  profile: JobProfile,
+  previous: JobCompany[],
+  before: ReturnType<typeof snapshot>,
+  filteredBefore: Set<string>,
+  agencies: AgencyIndex | null,
+  responses: number,
+): Promise<JobRun> {
+  {
     run.companies = groupCompanies(run.postings, profile.bigBrands, previous);
+    const dupes = agencies ? flagAgencyDuplicates(run.companies, agencies) : 0;
+    if (agencies)
+      log(
+        run,
+        `Agency outreach check: ${dupes} compan${dupes === 1 ? "y" : "ies"} already in your Agency Finder lists (${agencies.agencies} agencies in ${agencies.runs} runs).`,
+      );
+    else log(run, "Agency outreach check skipped (could not read Agency Finder data).", "warn");
+
+    const after = snapshot(run);
+    const newlyFiltered: Record<string, number> = {};
+    for (const f of run.filtered) {
+      if (filteredBefore.has(f.jobId)) continue;
+      const k = f.reason.replace(/\s*\(.*$/, "").replace(/^Requires .*/, "Requires another language");
+      newlyFiltered[k] = (newlyFiltered[k] ?? 0) + 1;
+    }
+    const ids = new Set([...before.rows.keys(), ...after.rows.keys()]);
+    let changed = 0;
+    let added = 0;
+    let removed = 0;
+    const examples: string[] = [];
+    for (const cid of ids) {
+      const b = before.rows.get(cid);
+      const a = after.rows.get(cid);
+      if (!b) added++;
+      else if (!a) {
+        removed++;
+        if (examples.length < 12) examples.push(`${b.name}: removed (all its jobs now filtered out)`);
+      } else if (b.key !== a.key) {
+        changed++;
+        if (examples.length < 12) examples.push(`${a.name}: ${describeChange(b, a)}`);
+      }
+    }
+    run.lastReprocess = {
+      at: Date.now(),
+      responses,
+      before: before.totals,
+      after: after.totals,
+      changed,
+      added,
+      removed,
+      newlyFiltered,
+      examples,
+    };
     run.reprocessedAt = Date.now();
     finish(run);
+    log(run, `Re-process: ${changed} companies changed, ${removed} removed, ${added} added.`);
     await saveJobRun(run);
     return run;
-  });
+  }
+}
+
+interface Row {
+  name: string;
+  tier: string;
+  label: string;
+  contact: string;
+  confidence: string;
+  flags: string;
+  key: string;
+}
+
+function snapshot(run: JobRun) {
+  const rows = new Map<string, Row>();
+  const tiers: Partial<Record<JobTier, number>> = {};
+  for (const c of run.companies) {
+    tiers[c.tier] = (tiers[c.tier] ?? 0) + 1;
+    const contact = c.enrich?.person?.email ?? c.enrich?.inbox ?? c.enrich?.emails[0] ?? "";
+    const r = {
+      name: c.name,
+      tier: c.tier,
+      label: c.label,
+      contact,
+      confidence: c.confidence ?? "",
+      flags: (c.flags ?? []).join(","),
+    };
+    rows.set(c.id, { ...r, key: JSON.stringify(r) });
+  }
+  return {
+    rows,
+    totals: {
+      jobs: run.rawCount,
+      kept: run.postings.length,
+      filtered: run.filtered.length,
+      companies: run.companies.length,
+      tiers,
+    },
+  };
+}
+
+function describeChange(b: Row, a: Row): string {
+  const parts: string[] = [];
+  if (b.label !== a.label) parts.push(`${b.label} → ${a.label}`);
+  if (b.tier !== a.tier) parts.push(`tier ${b.tier} → ${a.tier}`);
+  if (b.contact !== a.contact) parts.push(a.contact ? `contact ${b.contact || "none"} → ${a.contact}` : `contact ${b.contact} dropped`);
+  if (b.confidence !== a.confidence && a.confidence) parts.push(`${a.confidence} confidence`);
+  if (b.flags !== a.flags && a.flags) parts.push(a.flags);
+  return parts.join(", ");
 }
 
 export async function stopJobRun(id: string): Promise<JobRun> {
@@ -286,7 +468,16 @@ export async function regroupJobRun(id: string): Promise<JobRun> {
 const PLACE_FIELDS = "places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri,places.googleMapsUri";
 
 /** One Places Text Search "<company> Kuala Lumpur" (counted against the Google caps like any other request). */
-async function placesLookup(name: string, notes: string[]): Promise<{ website?: string; phone?: string; address?: string; mapsUrl?: string } | null> {
+async function placesLookup(
+  name: string,
+  notes: string[],
+): Promise<{
+  name?: string;
+  website?: string;
+  phone?: string;
+  address?: string;
+  mapsUrl?: string;
+} | null> {
   if (config.demoMode) {
     notes.push("Google Places not connected — used the employer website from the job post");
     return null;
@@ -297,7 +488,11 @@ async function placesLookup(name: string, notes: string[]): Promise<{ website?: 
   try {
     const res = await searchText({
       keyword: `${name} Kuala Lumpur`,
-      cell: { lat: DEFAULT_CENTER.lat, lng: DEFAULT_CENTER.lng, radiusM: 50000 },
+      cell: {
+        lat: DEFAULT_CENTER.lat,
+        lng: DEFAULT_CENTER.lng,
+        radiusM: 50000,
+      },
       pageSize: 1,
       fieldMask: PLACE_FIELDS,
       maxRetries: 1,
@@ -324,7 +519,13 @@ async function placesLookup(name: string, notes: string[]): Promise<{ website?: 
       return null;
     }
     notes.push(`Google Places: ${p.displayName?.text ?? "match"}`);
-    return { website: p.websiteUri, phone: p.nationalPhoneNumber, address: p.formattedAddress, mapsUrl: p.googleMapsUri };
+    return {
+      name: p.displayName?.text,
+      website: p.websiteUri,
+      phone: p.nationalPhoneNumber,
+      address: p.formattedAddress,
+      mapsUrl: p.googleMapsUri,
+    };
   } catch (err) {
     notes.push(`Google Places: ${(err as Error).message}`);
     return null;
@@ -335,61 +536,74 @@ interface Candidate extends CompanyPerson {
   rank: number;
 }
 
-const STATUS_RANK: Record<DmEmailStatus, number> = { verified: 0, likely: 1, unverified_guess: 2, generic: 3, none: 4 };
+const STATUS_RANK: Record<DmEmailStatus, number> = {
+  verified: 0,
+  likely: 1,
+  unverified_guess: 2,
+  generic: 3,
+  none: 4,
+};
 
 /**
  * Enrich one company: Places (website/phone/address) → website scan (emails, named people) →
  * Hunter Domain Search → Snov.io finder → pattern guess. Respects every credit limit; never throws for provider errors.
  */
 export async function enrichJobCompany(runId: string, companyId: string, opts: { includeBigBrand?: boolean } = {}): Promise<JobCompany> {
+  const agencies = await loadAgencyIndex().catch(() => null);
   return withLock(runId, async () => {
     const run = await mustGet(runId);
-    const c = run.companies.find((x) => x.id === companyId);
+    const idx = run.companies.findIndex((x) => x.id === companyId);
+    const c = run.companies[idx];
     if (!c) throw new RunError("Company not found in this run.", 404);
+    if (NEVER_ENRICH.includes(c.label)) throw new RunError(`${c.name} is a job board, not the employer — it is never enriched.`, 400);
     if (c.label === "Big brand" && !opts.includeBigBrand) throw new RunError(`${c.name} is a big brand — skipped by default (apply via the job link).`, 400);
 
     const notes: string[] = [];
     const stats = emptyJobStats();
     const note = (m: string) => notes.push(m);
     const jobs = run.postings.filter((p) => c.jobIds.includes(p.jobId));
-    let website = jobs.find((j) => j.employerWebsite)?.employerWebsite;
+    const employerWebsite = jobs.find((j) => j.employerWebsite)?.employerWebsite;
 
     const place = run.demo ? null : await placesLookup(c.name, notes);
     if (run.demo) notes.push("Demo run — no Google, Hunter or Snov.io credits used");
-    if (!website && place?.website) website = place.website;
-    const host = website ? hostOf(website) : null;
-    let domain = host && !/^[\d.]+$|^\[|^localhost$/.test(host) ? baseDomain(host) : undefined;
+    // Google Places result only counts when its name matches the company.
+    const placeOk = place?.name ? tokenMatch(c.name, place.name) >= 0.7 : false;
+    if (place?.name && !placeOk) notes.push(`Google Places: "${place.name}" doesn't match — ignored`);
+    let website = employerWebsite && !isJobBoardDomain(employerWebsite) ? employerWebsite : undefined;
+    if (!website && placeOk && place?.website) website = place.website;
 
     // Website scan
     let emails: string[] = [];
     let people: { name: string; title: string; email?: string }[] = [];
     let pattern: EmailPattern | undefined;
-    let phone = place?.phone;
+    let siteTitle: string | undefined;
+    const phone = place?.phone;
     if (website && run.demo) {
-      const site = demoCompanySite(domain ?? "");
+      const site = demoCompanySite(baseDomain(hostOf(website) ?? ""));
       emails = site.emails;
       people = site.people ?? [];
-      phone ??= site.phone;
       notes.push(`Website (demo): ${emails.length} email(s), ${people.length} named people`);
     } else if (website) {
       try {
         const r = await scanWebsite(website);
         emails = r.emails.map((e) => e.address);
-        people = r.people.map((p) => ({ name: p.name, title: p.title, email: p.email }));
+        people = r.people.map((p) => ({
+          name: p.name,
+          title: p.title,
+          email: p.email,
+        }));
         pattern = r.site.pattern;
+        siteTitle = r.site.title;
         notes.push(`Website: ${emails.length} email(s), ${people.length} named people${r.note ? ` (${r.note})` : ""}`);
       } catch (err) {
         notes.push(`Website scan failed: ${(err as Error).message}`);
       }
     } else notes.push("No website found");
 
-    // The company's email domain beats the website's (sites often live on another domain).
-    const own = emails.map((e) => e.split("@")[1]?.toLowerCase()).filter((d): d is string => Boolean(d) && !FREE_MAIL_DOMAINS.has(d));
-    if (own.length) {
-      const counts = new Map<string, number>();
-      for (const d of own) counts.set(d, (counts.get(d) ?? 0) + 1);
-      domain = [...counts].sort((a, b) => b[1] - a[1])[0][0];
-    }
+    // Only go further (Hunter, Snov.io) when the website really is this company's.
+    const match = websiteMatch(c.name, website, employerWebsite, siteTitle);
+    const domain = match.ok && website ? baseDomain(hostOf(website) ?? "") || undefined : undefined;
+    if (website && !match.ok) notes.push(`Website not used: ${match.reason}`);
 
     // MX check: drop emails whose domain cannot receive mail.
     const mx = new Map<string, boolean | null>();
@@ -400,34 +614,79 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
       return mx.get(d) !== false;
     };
     const usable: string[] = [];
-    for (const e of rankJobEmails(emails)) if (await mxOk(e)) usable.push(e);
+    if (domain) for (const e of rankJobEmails(emails)) if (await mxOk(e)) usable.push(e);
 
-    // Candidates: website people first, then Hunter Domain Search (marketing / HR / management).
-    const candidates: Candidate[] = people.map((p) => ({ name: p.name, title: p.title, email: p.email, status: p.email ? "verified" : undefined, source: "website", rank: jobTitleRank(p.title) }));
+    // Candidates: website people first, then Hunter Domain Search (marketing / HR / management) on the matched domain.
+    const candidates: Candidate[] = domain
+      ? people
+          .filter((p) => isRealPersonName(p.name) && !titleProblem(p.title, c.name))
+          .map((p) => ({
+            name: p.name,
+            title: p.title,
+            email: p.email,
+            status: p.email ? "verified" : undefined,
+            source: "website",
+            rank: jobTitleRank(p.title),
+          }))
+      : [];
     if (domain && !run.demo && providerConfigured("hunter")) {
-      const r = await gated("hunter", `domain:${domain}:jobs`, stats, note, () => hunterDomainSearch(domain, "management,marketing,hr"), (v) => Boolean(v?.people.length));
+      const r = await gated(
+        "hunter",
+        `domain:${domain}:jobs`,
+        stats,
+        note,
+        () => hunterDomainSearch(domain, "management,marketing,hr"),
+        (v) => Boolean(v?.people.length),
+      );
       if (r) {
         pattern ??= r.pattern;
         notes.push(`Hunter: ${r.people.length} people${r.pattern ? `, pattern ${r.pattern}` : ""}`);
         for (const p of r.people) {
           if (!p.name || jobEmailRank(p.email) !== 1) continue;
+          if (!isRealPersonName(p.name) || titleProblem(p.title, c.name) || emailDomain(p.email) !== domain) continue;
           const status = mapProviderStatus(p.status, p.score);
           if (!status) continue;
-          candidates.push({ name: p.name, title: p.title, email: p.email, status, linkedin: p.linkedin, source: "hunter", rank: jobTitleRank(p.title) });
+          candidates.push({
+            name: p.name,
+            title: p.title,
+            email: p.email,
+            status,
+            linkedin: p.linkedin,
+            source: "hunter",
+            rank: jobTitleRank(p.title),
+          });
         }
       }
     }
-    const best = candidates
-      .filter((x) => x.rank <= 3)
-      .sort((a, b) => a.rank - b.rank || STATUS_RANK[a.status ?? "none"] - STATUS_RANK[b.status ?? "none"])[0];
+    const best = candidates.filter((x) => x.rank <= 3).sort((a, b) => a.rank - b.rank || STATUS_RANK[a.status ?? "none"] - STATUS_RANK[b.status ?? "none"])[0];
 
-    let person: CompanyPerson | undefined = best ? { name: best.name, title: best.title, email: best.email, status: best.status, linkedin: best.linkedin, source: best.source } : undefined;
+    let person: CompanyPerson | undefined = best
+      ? {
+          name: best.name,
+          title: best.title,
+          email: best.email,
+          status: best.status,
+          linkedin: best.linkedin,
+          source: best.source,
+        }
+      : undefined;
     if (person?.email && !(await mxOk(person.email))) person = { ...person, email: undefined, status: undefined };
 
     // Snov.io: confirm / find the chosen person's email when it is not verified yet.
     if (person && domain && person.status !== "verified" && !run.demo && providerConfigured("snov")) {
       const n = splitName(person.name);
-      const r = await gated<FoundEmail>("snov", `finder:${domain}:${person.name}`, stats, note, () => snovEmailFinder(domain, { first: n?.first ?? person!.name, last: n?.last }), (v) => Boolean(v?.email));
+      const r = await gated<FoundEmail>(
+        "snov",
+        `finder:${domain}:${person.name}`,
+        stats,
+        note,
+        () =>
+          snovEmailFinder(domain, {
+            first: n?.first ?? person!.name,
+            last: n?.last,
+          }),
+        (v) => Boolean(v?.email),
+      );
       const status = r?.email ? mapProviderStatus(r.status) : null;
       if (r?.email && status && (await mxOk(r.email)) && STATUS_RANK[status] < STATUS_RANK[person.status ?? "none"]) {
         person = { ...person, email: r.email, status, source: "snov" };
@@ -439,28 +698,41 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
     if (person && !person.email && pattern && domain) {
       const guess = applyPattern(pattern, person.name, domain);
       if (guess) {
-        person = { ...person, email: guess, status: "unverified_guess", source: "pattern" };
+        person = {
+          ...person,
+          email: guess,
+          status: "unverified_guess",
+          source: "pattern",
+        };
         notes.push(`Pattern guess ${guess} (${pattern})`);
       }
     }
 
-    const inbox = usable.find((e) => jobEmailRank(e) !== 1);
-    const all = [...new Set([...(person?.email ? [person.email] : []), ...usable])];
-    const enrich: CompanyEnrichment = {
-      at: Date.now(),
+    const found: EnrichmentFindings = {
       website,
+      siteTitle,
+      placeName: place?.name,
       phone,
       address: place?.address,
       mapsUrl: place?.mapsUrl,
-      emails: all,
-      inbox,
+      emails: [...new Set([...(person?.email ? [person.email] : []), ...usable])],
       person,
+    };
+    const enrich: CompanyEnrichment = {
+      at: Date.now(),
+      found,
+      emails: found.emails,
       notes: [...notes, ...(Object.keys(stats.credits).length ? [`Credits used: ${JSON.stringify(stats.credits)}`] : [])],
     };
-    c.enrich = enrich;
-    c.tier = companyTier(c.label, enrich);
-    log(run, `Enriched ${c.name}: ${c.tier}${person?.email ? ` · ${person.name} <${person.email}>` : inbox ? ` · ${inbox}` : phone ? " · phone only" : " · nothing found"}`);
+    const next = applyEnrichment(c, enrich, employerWebsite);
+    if (agencies) flagAgencyDuplicates([next], agencies);
+    run.companies[idx] = next;
+    const e = next.enrich!;
+    log(
+      run,
+      `Enriched ${c.name}: ${next.tier} · ${next.confidence} confidence${next.needsCheck ? " · needs check" : ""}${e.person?.email ? ` · ${e.person.name} <${e.person.email}>` : e.inbox ? ` · ${e.inbox}` : e.phone ? " · phone only" : " · nothing found"}${next.flags?.length ? ` · ${next.flags.join(", ")}` : ""}`,
+    );
     await saveJobRun(run);
-    return c;
+    return next;
   });
 }

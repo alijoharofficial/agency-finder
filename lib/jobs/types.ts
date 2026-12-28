@@ -3,11 +3,20 @@ import type { DmEmailStatus } from "@/lib/types";
 
 export const DATE_POSTED = ["today", "3days", "week", "month"] as const;
 export type DatePosted = (typeof DATE_POSTED)[number];
-export const DATE_POSTED_LABEL: Record<DatePosted, string> = { today: "Today", "3days": "Last 3 days", week: "Last week", month: "Last month" };
+export const DATE_POSTED_LABEL: Record<DatePosted, string> = {
+  today: "Today",
+  "3days": "Last 3 days",
+  week: "Last week",
+  month: "Last month",
+};
 
 export const WORK_SETUPS = ["remote", "hybrid", "onsite"] as const;
 export type WorkSetup = (typeof WORK_SETUPS)[number];
-export const WORK_SETUP_LABEL: Record<WorkSetup, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+export const WORK_SETUP_LABEL: Record<WorkSetup, string> = {
+  remote: "Remote",
+  hybrid: "Hybrid",
+  onsite: "On-site",
+};
 
 export const JOB_TYPES = ["full-time", "part-time", "contract", "freelance", "permanent", "internship"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
@@ -28,7 +37,56 @@ export interface JobProfile {
   remoteQueries: string[];
   bigBrands: string[];
   nextSteps: string[];
+  /** Which built-in big-brand additions this profile already has (so new ones are merged in once). */
+  brandsVersion?: number;
 }
+
+const BIG_BRANDS_V1 = ["Shopee", "Lazada", "ZALORA", "Grab", "Astro", "Maybank", "CIMB", "Petronas", "AirAsia", "Celcom", "Maxis", "Digi", "TM"];
+/** Added Dec 2026 (multinationals / 500+ staff seen in runs). */
+export const BIG_BRANDS_V2 = [
+  "WPP",
+  "Omnicom",
+  "Accenture",
+  "EY",
+  "Ernst & Young",
+  "Deloitte",
+  "PwC",
+  "KPMG",
+  "Nestle",
+  "Nestlé",
+  "Mercedes-Benz",
+  "Honeywell",
+  "ABB",
+  "Cognizant",
+  "Tata Consultancy Services",
+  "TCS",
+  "Allianz",
+  "Great Eastern",
+  "Gamuda",
+  "IOI",
+  "Delivery Hero",
+  "foodpanda",
+  "Touch 'n Go",
+  "Touch n Go",
+  "U Mobile",
+  "Henkel",
+  "Sandoz",
+  "Capco",
+  "Carousell",
+  "Reckitt",
+  "Concentrix",
+  "Donaldson",
+  "Coda",
+  "Exinity",
+  "Taylor's",
+  "Anta",
+  "Lazada",
+  "Shopee",
+  "Grab",
+  "Maybank",
+  "CIMB",
+];
+export const BRANDS_VERSION = 2;
 
 export const DEFAULT_PROFILE: JobProfile = {
   name: "Ali",
@@ -82,7 +140,8 @@ export const DEFAULT_PROFILE: JobProfile = {
     "CRM executive",
   ],
   remoteQueries: ["digital marketing in Malaysia", "marketing automation in Malaysia"],
-  bigBrands: ["Shopee", "Lazada", "ZALORA", "Grab", "Astro", "Maybank", "CIMB", "Petronas", "AirAsia", "Celcom", "Maxis", "Digi", "TM"],
+  bigBrands: [...BIG_BRANDS_V1, ...BIG_BRANDS_V2.filter((b) => !BIG_BRANDS_V1.includes(b))],
+  brandsVersion: BRANDS_VERSION,
   nextSteps: ["Run Job Finder weekly", "Enrich SMEs", "Export Leads", "Import into Google Sheet", "Check 11am report"],
 };
 
@@ -104,7 +163,9 @@ export interface JobPosting {
   workSetup: WorkSetup;
   postedAt?: string; // ISO
   employmentType?: string; // "Full-time", "Contract"…
-  salaryMonthly?: number; // RM / month (rounded)
+  salaryMonthly?: number; // RM / month (rounded): max, else min
+  salaryMin?: number; // RM / month
+  salaryMax?: number; // RM / month
   salaryText?: string;
   applyLink?: string;
   publisher?: string;
@@ -114,6 +175,8 @@ export interface JobPosting {
   /** Recruiter signal from the full description ("our client…"). */
   recruiterHint?: boolean;
   companyType?: string;
+  /** Multinational / 500+ staff signal found in the post. */
+  bigHint?: string;
 }
 
 export interface FilteredJob {
@@ -124,9 +187,11 @@ export interface FilteredJob {
   reason: string;
 }
 
-export type CompanyLabel = "Recruiter" | "Big brand" | "SME";
-export type JobTier = "Job A" | "Job B" | "Job C" | "Recruiter" | "Big brand" | "Not enriched";
-export const TIER_ORDER: JobTier[] = ["Job A", "Job B", "Job C", "Recruiter", "Big brand", "Not enriched"];
+export type CompanyLabel = "Recruiter" | "Big brand" | "Job board" | "SME";
+export type JobTier = "Job A" | "Job B" | "Job C" | "Recruiter" | "Big brand" | "Job board" | "Not enriched";
+export const TIER_ORDER: JobTier[] = ["Job A", "Job B", "Job C", "Recruiter", "Big brand", "Job board", "Not enriched"];
+export type MatchConfidence = "High" | "Medium" | "Low";
+export const AGENCY_DUPLICATE_FLAG = "Already in agency outreach";
 
 export interface CompanyPerson {
   name: string;
@@ -137,8 +202,24 @@ export interface CompanyPerson {
   source: "website" | "hunter" | "snov" | "pattern";
 }
 
+/** What enrichment originally found, before the matching rules — kept so the rules can be re-applied without API calls. */
+export interface EnrichmentFindings {
+  website?: string;
+  siteTitle?: string;
+  placeName?: string;
+  phone?: string;
+  address?: string;
+  mapsUrl?: string;
+  emails: string[];
+  inbox?: string;
+  person?: CompanyPerson;
+}
+
 export interface CompanyEnrichment {
   at: number;
+  found?: EnrichmentFindings;
+  /** Why each finding was accepted or dropped. */
+  checks?: string[];
   website?: string;
   phone?: string;
   address?: string;
@@ -163,6 +244,14 @@ export interface JobCompany {
   score: number;
   enrich?: CompanyEnrichment;
   tier: JobTier;
+  /** Why the label was chosen ("in big-brand list", "public-listed (Berhad)"…). */
+  labelReason?: string;
+  /** Set once enriched. Low → tier Job C and status Hold. */
+  confidence?: MatchConfidence;
+  /** No website could be matched to the company with confidence. */
+  needsCheck?: boolean;
+  /** e.g. "Already in agency outreach" (status Hold). */
+  flags?: string[];
 }
 
 export interface JobRunLog {
@@ -179,7 +268,12 @@ export interface JobRun {
   updatedAt: number;
   status: JobRunStatus;
   demo: boolean;
-  params: { keywords: string[]; remoteQueries: string[]; datePosted: DatePosted; employmentTypes?: string[] };
+  params: {
+    keywords: string[];
+    remoteQueries: string[];
+    datePosted: DatePosted;
+    employmentTypes?: string[];
+  };
   queries: JobQuery[];
   /** Searches that failed (bad status, status ≠ "OK", no data array…) — shown in red, never counted as 0 jobs. */
   errors?: JobQueryError[];
@@ -188,6 +282,7 @@ export interface JobRun {
   /** Made by the "Test 1 request" button. */
   debug?: boolean;
   reprocessedAt?: number;
+  lastReprocess?: ReprocessSummary;
   cursor: number;
   requestsUsed: number;
   stopReason?: string;
@@ -197,6 +292,32 @@ export interface JobRun {
   postings: JobPosting[];
   filtered: FilteredJob[];
   companies: JobCompany[];
+}
+
+export interface ReprocessSummary {
+  at: number;
+  responses: number;
+  before: {
+    jobs: number;
+    kept: number;
+    filtered: number;
+    companies: number;
+    tiers: Partial<Record<JobTier, number>>;
+  };
+  after: {
+    jobs: number;
+    kept: number;
+    filtered: number;
+    companies: number;
+    tiers: Partial<Record<JobTier, number>>;
+  };
+  /** Companies whose tier, label, contact, confidence or flags changed. */
+  changed: number;
+  added: number;
+  removed: number;
+  /** Jobs newly filtered out, by reason type. */
+  newlyFiltered: Record<string, number>;
+  examples: string[];
 }
 
 export interface JobQueryError {
@@ -250,5 +371,11 @@ export function jobRunSummary(r: JobRun): JobRunSummary {
 /** Queries for a run: "<keyword> in Kuala Lumpur" per keyword, then the remote searches. */
 export function buildQueries(keywords: string[], remoteQueries: string[]): JobQuery[] {
   const clean = (xs: string[]) => [...new Set(xs.map((x) => x.trim()).filter(Boolean))];
-  return [...clean(keywords).map((k) => ({ q: `${k} in Kuala Lumpur`, remote: false })), ...clean(remoteQueries).map((q) => ({ q, remote: true }))];
+  return [
+    ...clean(keywords).map((k) => ({
+      q: `${k} in Kuala Lumpur`,
+      remote: false,
+    })),
+    ...clean(remoteQueries).map((q) => ({ q, remote: true })),
+  ];
 }

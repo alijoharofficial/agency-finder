@@ -71,6 +71,8 @@ export interface DecisionMaker {
 export interface SiteInfo {
   /** Pages actually fetched (URLs). */
   pagesChecked: string[];
+  /** Homepage <title>. */
+  title?: string;
   /** HTTP status of the homepage (or the last attempt when it failed). */
   httpStatus?: number;
   finalUrl?: string;
