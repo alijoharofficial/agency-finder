@@ -6,11 +6,11 @@ import { formatUsPhone, pageEmails, siteName, sitePhone } from "@/lib/property/s
 const ctx = { siteDomain: "janeriveraaz.com", agentName: "Jane Rivera", siteName: "Jane Rivera Realtor" };
 
 describe("email check", () => {
-  it("accepts emails on the agent's own, free-mail, brokerage and real-estate domains", () => {
+  it("accepts only the agent's own domain, a personal mailbox or a brokerage domain", () => {
     expect(rejectReason("jane@janeriveraaz.com", ctx)).toBeUndefined();
     expect(rejectReason("janerivera@gmail.com", ctx)).toBeUndefined();
     expect(rejectReason("jane.rivera@kw.com", ctx)).toBeUndefined();
-    expect(rejectReason("jane@mesahomesteam.com", ctx)).toBeUndefined();
+    expect(rejectReason("jane@mesahomesteam.com", ctx)).toMatch(/does not match the website or brokerage/); // another business, even if it looks like real estate
   });
 
   it("rejects bad format, placeholders, role addresses, image names, vendors and other companies", () => {
@@ -23,7 +23,7 @@ describe("email check", () => {
     expect(rejectReason("jane@kvcore.com", ctx)).toMatch(/builder|vendor/);
     expect(rejectReason("hello@wix.com", ctx)).toBeDefined();
     expect(rejectReason("abc123@sentry.io", ctx)).toBeDefined();
-    expect(rejectReason("dev@pixelcraftstudio.com", ctx)).toMatch(/another company/);
+    expect(rejectReason("dev@pixelcraftstudio.com", ctx)).toMatch(/does not match/);
   });
 
   it("types emails Personal, Team or Office", () => {

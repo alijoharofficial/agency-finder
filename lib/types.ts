@@ -110,6 +110,8 @@ export interface Agency {
   /** 0–100, used to order enrichment. */
   leadScore?: number;
   dm?: DecisionMaker;
+  /** Emails found on the website that failed the shared email rules (with the reason). */
+  rejectedEmails?: { address: string; reason: string }[];
 }
 
 export const STAGES = ["grid", "searching", "cleaning", "scanning", "checking", "done"] as const;

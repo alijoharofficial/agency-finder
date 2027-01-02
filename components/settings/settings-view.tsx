@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/page-header";
 import { JSearchCard, ProfileSection } from "./profile-section";
-import { ConnectionTests, LimitsEditor, PropertySettingsEditor, SeenListEditor } from "./tools-settings";
+import { ConnectionTests, LimitsEditor, PropertySettingsEditor, SeenListEditor, EmailRecheck } from "./tools-settings";
 import { Stagger, StaggerItem } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -158,6 +158,7 @@ export function SettingsView() {
       <section className="mt-4">
         <PropertySettingsEditor />
         <SeenListEditor />
+        <EmailRecheck />
       </section>
       <ProviderSection />
       <section className="mt-8">

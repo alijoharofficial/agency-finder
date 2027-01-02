@@ -1,5 +1,5 @@
 "use client";
-import { CheckCircle2, Eye, Gauge, Home, Loader2, PlugZap, RefreshCw, RotateCcw, Save, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Eye, Gauge, Home, Loader2, PlugZap, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import type { DashboardResponse } from "@/lib/api-types";
 import { apiFetch, useApi } from "@/lib/client";
 import { TEST_INFO, TEST_SERVICES, type TestResult, type TestService } from "@/lib/connection-tests";
 import type { PropertySettings, SeenStats } from "@/lib/property/types";
+import type { RecheckReport } from "@/lib/shared/recheck";
 import { cn } from "@/lib/utils";
 
 // ─── Test connection ─────────────────────────────────────────────────────────────────────
@@ -390,6 +391,114 @@ export function SeenListEditor() {
           </div>
         </DialogContent>
       </Dialog>
+    </Card>
+  );
+}
+
+// ─── Email re-check (all tools, read-only) ─────────────────────────────────────────────────
+
+const TOOL_LABEL: Record<RecheckReport["failing"][number]["tool"], string> = { agencies: "Agency Finder", jobs: "Job Finder", property: "Property Agent Finder" };
+
+export function EmailRecheck() {
+  const [report, setReport] = useState<RecheckReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await apiFetch<{ report: RecheckReport }>("/api/recheck");
+      setReport(r.report);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card id="recheck" className="scroll-mt-24">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <ShieldCheck className="size-4 text-link" /> Email re-check
+        </CardTitle>
+        <CardDescription>
+          Lists saved agencies, job companies and agents whose email fails the new rules (own domain, brokerage or personal mailbox; no role, builder or tracker addresses; mail server). It
+          only reads — nothing is changed until you approve. No Google, JSearch, Hunter or Snov.io request is made.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <Button variant="outline" onClick={run} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} {report ? "Check again" : "Check saved emails"}
+        </Button>
+        {error && <p className="rounded-xl border border-danger/30 bg-danger/8 p-3 text-sm text-danger">Could not check: {error}</p>}
+        {report && (
+          <div className="space-y-4" data-testid="recheck-report">
+            <dl className="grid gap-2 text-sm sm:grid-cols-3">
+              {(Object.keys(report.checked) as (keyof RecheckReport["checked"])[]).map((t) => (
+                <div key={t} className="rounded-xl border bg-muted/30 p-3">
+                  <dt className="text-xs text-muted-foreground">{TOOL_LABEL[t]}</dt>
+                  <dd className="tabular-nums">
+                    <strong className={report.checked[t].failing ? "text-danger" : undefined}>{report.checked[t].failing}</strong> failing of {report.checked[t].emails} emails ·{" "}
+                    {report.checked[t].records} records
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <div>
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Records you asked about</h4>
+              <ul className="space-y-1 text-sm">
+                {report.named.map((n) => (
+                  <li key={n.query}>
+                    <span className="font-medium">{n.query}:</span>{" "}
+                    {n.matches.length ? (
+                      n.matches.map((m) => (
+                        <span key={`${m.tool}${m.id}${m.email}`} className="mr-3 inline-flex flex-wrap items-center gap-1">
+                          <span className="break-all">{m.email}</span>
+                          <Badge variant={m.ok ? "success" : "danger"}>{m.ok ? "passes" : "fails"}</Badge>
+                          {m.reason && <span className="text-xs text-muted-foreground">{m.reason}</span>}
+                          <span className="text-xs text-muted-foreground">({TOOL_LABEL[m.tool]})</span>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-muted-foreground">not found in saved records</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {report.failing.length ? (
+              <div className="-mx-6 overflow-x-auto px-6">
+                <table className="w-full min-w-[720px] text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-xs text-muted-foreground">
+                      <th className="py-2 pr-3">Tool</th>
+                      <th className="py-2 pr-3">Record</th>
+                      <th className="py-2 pr-3">Email</th>
+                      <th className="py-2">Why it fails</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.failing.map((f) => (
+                      <tr key={`${f.tool}${f.runId}${f.id}${f.email}${f.field}`} className="border-b align-top">
+                        <td className="py-2 pr-3 text-muted-foreground">{TOOL_LABEL[f.tool]}</td>
+                        <td className="py-2 pr-3">{f.name || f.id}</td>
+                        <td className="break-all py-2 pr-3">
+                          {f.email} <span className="text-xs text-muted-foreground">({f.field})</span>
+                        </td>
+                        <td className="py-2 text-muted-foreground">{f.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Every saved email passes the rules.</p>
+            )}
+          </div>
+        )}
+      </CardContent>
     </Card>
   );
 }

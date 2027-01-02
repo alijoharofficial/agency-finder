@@ -103,6 +103,7 @@ export function JobRunView({ id }: { id: string }) {
   const [paused, setPaused] = useState(false);
   const [tab, setTab] = useState<Tab>("companies");
   const [tierFilter, setTierFilter] = useState<JobTier | "all">("all");
+  const [emailView, setEmailView] = useState<"email" | "unchecked" | "noEmail">("email");
   const [enriching, setEnriching] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   const bulkStop = useRef(false);
@@ -169,14 +170,14 @@ export function JobRunView({ id }: { id: string }) {
 
   const updateCompany = (c: JobCompany) => setRun((r) => (r ? { ...r, companies: r.companies.map((x) => (x.id === c.id ? c : x)) } : r));
 
-  async function enrichOne(c: JobCompany, includeBigBrand = false): Promise<boolean> {
+  async function enrichOne(c: JobCompany, includeBigBrand = false, useCredits = false): Promise<boolean> {
     setEnriching((s) => new Set(s).add(c.id));
     try {
       for (let attempt = 0; ; attempt++) {
         try {
           const { company } = await apiFetch<{ company: JobCompany }>(`/api/jobs/runs/${id}/enrich`, {
             method: "POST",
-            body: JSON.stringify({ companyId: c.id, includeBigBrand }),
+            body: JSON.stringify({ companyId: c.id, includeBigBrand, useCredits }),
           });
           updateCompany(company);
           return true;
@@ -277,7 +278,10 @@ export function JobRunView({ id }: { id: string }) {
   const pct = run.queries.length ? (100 * run.cursor) / run.queries.length : 0;
   const current = run.queries[run.cursor];
   const tiers = TIER_ORDER.map((t) => [t, run.companies.filter((c) => c.tier === t).length] as const).filter(([, n]) => n > 0);
-  const companies = tierFilter === "all" ? run.companies : run.companies.filter((c) => c.tier === tierFilter);
+  const byTier = tierFilter === "all" ? run.companies : run.companies.filter((c) => c.tier === tierFilter);
+  const emailCounts = { email: 0, unchecked: 0, noEmail: 0 };
+  for (const c of byTier) emailCounts[emailState(c)]++;
+  const companies = byTier.filter((c) => emailState(c) === emailView);
   const log = [...run.log, ...clientLog].sort((a, b) => b.at - a.at);
 
   return (
@@ -506,7 +510,26 @@ export function JobRunView({ id }: { id: string }) {
             <Card>
               <CardContent className="p-0">
                 <div className="flex items-center justify-between gap-2 border-b p-3">
-                  <p className="text-sm text-muted-foreground">Highest-scoring job per company · sorted by score</p>
+                  <div role="tablist" aria-label="Email" className="inline-flex flex-wrap rounded-xl border bg-muted/40 p-1 text-sm">
+                    {(
+                      [
+                        ["email", `With email (${emailCounts.email})`],
+                        ["unchecked", `Not checked yet (${emailCounts.unchecked})`],
+                        ["noEmail", `No email (${emailCounts.noEmail})`],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        role="tab"
+                        type="button"
+                        aria-selected={emailView === k}
+                        onClick={() => setEmailView(k)}
+                        className={cn("rounded-lg px-3 py-1 font-medium transition-colors", emailView === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground")}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <Select aria-label="Tier" value={tierFilter} onChange={(e) => setTierFilter(e.target.value as JobTier | "all")} className="h-9 w-40">
                     <option value="all">All tiers</option>
                     {TIER_ORDER.map((t) => (
@@ -522,9 +545,19 @@ export function JobRunView({ id }: { id: string }) {
                     enriching={enriching}
                     disabled={running || Boolean(bulk)}
                     onEnrich={(c) => enrichOne(c, c.label === "Big brand")}
+                    onCredits={(c) => {
+                      if (window.confirm(`Use Hunter / Snov.io credits to look for an email at ${c.name}? Only emails on the company's own domain are kept; nothing is guessed.`))
+                        void enrichOne(c, c.label === "Big brand", true);
+                    }}
                   />
                 ) : (
-                  <p className="p-8 text-center text-sm text-muted-foreground">{running ? "Companies appear as searches finish…" : "No companies match."}</p>
+                  <p className="p-8 text-center text-sm text-muted-foreground">
+                    {running
+                      ? "Companies appear as searches finish…"
+                      : emailView === "email" && emailCounts.unchecked
+                        ? `No companies with a checked email yet — ${emailCounts.unchecked} not checked yet. Use “Enrich” (free website check) first.`
+                        : "No companies match."}
+                  </p>
                 )}
               </CardContent>
             </Card>
@@ -601,18 +634,26 @@ function ContactCell({ c }: { c: JobCompany }) {
   );
 }
 
+/** "email": a checked email; "unchecked": website not checked yet; "noEmail": checked, nothing valid. */
+function emailState(c: JobCompany): "email" | "unchecked" | "noEmail" {
+  if (!c.enrich) return "unchecked";
+  return c.enrich.person?.email || c.enrich.inbox || c.enrich.emails.length ? "email" : "noEmail";
+}
+
 function CompanyTable({
   companies,
   enriching,
   disabled,
   onEnrich,
+  onCredits,
 }: {
   companies: JobCompany[];
   enriching: Set<string>;
   disabled: boolean;
   onEnrich: (c: JobCompany) => void;
+  onCredits: (c: JobCompany) => void;
 }) {
-  const button = (c: JobCompany) =>
+  const enrichButton = (c: JobCompany) =>
     c.label === "Job board" ? (
       <span className="text-xs text-muted-foreground" title="Job boards are not the employer — never enriched">
         Not enriched
@@ -629,6 +670,16 @@ function CompanyTable({
         {c.enrich ? "Again" : "Enrich"}
       </Button>
     );
+  const button = (c: JobCompany) => (
+    <div className="flex flex-col items-end gap-1">
+      {enrichButton(c)}
+      {emailState(c) === "noEmail" && c.label !== "Job board" && (
+        <Button size="sm" variant="ghost" onClick={() => onCredits(c)} disabled={disabled || enriching.has(c.id)} title="Hunter / Snov.io — asks before using credits">
+          Use credits
+        </Button>
+      )}
+    </div>
+  );
   return (
     <>
       {/* Desktop */}

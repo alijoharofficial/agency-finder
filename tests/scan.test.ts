@@ -98,7 +98,7 @@ describe("scanWebsite (local integration)", () => {
       ["Daniel Lim", "Head of Performance"],
     ]);
     expect(r.people[0].email).toBe("aisyah.rahman@kancil.test.my");
-    expect(r.emails.map((e) => e.address)).toContain("enquiry@kancil.test.my");
+    expect(r.emails.map((e) => e.address)).not.toContain("enquiry@kancil.test.my"); // only in a JSON-LD script — never read
     expect(r.site.agencyKeywords).toBe(true);
     expect(r.site.hiring).toBe(true);
   });

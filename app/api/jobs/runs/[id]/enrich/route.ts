@@ -8,7 +8,7 @@ export const maxDuration = 60;
 /** Enrich one company (the client loops for "Enrich all"). */
 export const POST = handle(async (req: Request, ctx: RouteContext<"/api/jobs/runs/[id]/enrich">) => {
   const { id } = await ctx.params;
-  const { companyId, includeBigBrand } = enrichCompanySchema.parse(await req.json().catch(() => ({})));
-  const company = await enrichJobCompany(id, companyId, { includeBigBrand });
+  const { companyId, includeBigBrand, useCredits } = enrichCompanySchema.parse(await req.json().catch(() => ({})));
+  const company = await enrichJobCompany(id, companyId, { includeBigBrand, useCredits });
   return NextResponse.json({ ok: true, company });
 });

@@ -23,15 +23,17 @@ describe("email extraction — more sources", () => {
     expect(extractEmails(html).sort()).toEqual(["sales@agency.my", "team@agency.my"]);
   });
 
-  it("reads JSON-LD email fields and meta tags", () => {
-    const html = `<meta name="contact" content="mailto:biz@agency.my">
+  it("never reads emails from JSON-LD, meta tags, scripts, comments or attributes", () => {
+    const html = `<head><meta name="contact" content="mailto:biz@agency.my"></head>
       <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization",
-        "contactPoint":[{"@type":"ContactPoint","email":"mailto:hello@agency.my"}]}</script>`;
-    expect(extractEmails(html).sort()).toEqual(["biz@agency.my", "hello@agency.my"]);
+        "contactPoint":[{"@type":"ContactPoint","email":"mailto:hello@agency.my"}]}</script>
+      <script>window.cfg={report:"bugreport@vendor.io"}</script><!-- dev: ops@agency.my -->
+      <img alt="x" data-owner="owner@agency.my"><a href="/x?to=ops%40agency.my">x</a>
+      <p>Write to <a href="mailto:real@agency.my">us</a></p>`;
+    expect(extractEmails(html)).toEqual(["real@agency.my"]);
   });
 
   it("handles %40, (at), {at}, spaced AT/DOT and entities", () => {
-    expect(extractEmails(`<a href="/x?to=ops%40agency.my">x</a>`)).toEqual(["ops@agency.my"]);
     expect(extractEmails("hello (at) agency (dot) com (dot) my")).toEqual(["hello@agency.com.my"]);
     expect(extractEmails("hello{at}agency{dot}my")).toEqual(["hello@agency.my"]);
     expect(extractEmails("hello at agency dot my")).toEqual(["hello@agency.my"]);

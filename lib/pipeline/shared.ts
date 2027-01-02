@@ -1,7 +1,8 @@
 import "server-only";
 import { checkMx } from "@/lib/crawler/mx";
 import { classifyEmail, sortEmails } from "@/lib/crawler/extract";
-import { mapLimit, scanWebsite } from "@/lib/crawler/scan";
+import { scanWebsite } from "@/lib/crawler/scan";
+import { keepValidEmails } from "@/lib/shared/email-rules";
 import { demoMx, demoScan } from "@/lib/places/demo";
 import type { Agency, Run } from "@/lib/types";
 
@@ -28,16 +29,25 @@ export async function scanAgency(run: Run, p: Agency): Promise<Agency> {
   }
 }
 
-/** MX-check every new email domain in these places (cached per run) and stamp the results. */
+/**
+ * Apply the shared email rules to these places (own domain or personal mailbox, no role / builder /
+ * tracker address, MX records — cached per run). Only valid emails stay in `emails`; the others move
+ * to `rejectedEmails` with the reason, so a rejected address never hides a valid one.
+ */
 export async function applyMx(run: Run, places: Agency[]) {
-  const domains = new Set<string>();
-  for (const p of places)
-    for (const e of p.emails) {
-      const d = e.address.split("@")[1];
-      if (d && !(d in run.mx)) domains.add(d);
-    }
-  const list = [...domains];
-  const results = await mapLimit(list, 10, async (d) => (run.demo ? demoMx(d) : await checkMx(d)));
-  list.forEach((d, i) => (run.mx[d] = results[i]));
-  for (const p of places) p.emails = p.emails.map((e) => ({ ...e, mxValid: run.mx[e.address.split("@")[1]] ?? null }));
+  const cache = new Map<string, boolean | null>(Object.entries(run.mx));
+  const mx = async (d: string) => (run.demo ? demoMx(d) : await checkMx(d));
+  for (const p of places) {
+    if (!p.emails.length) continue;
+    const { valid, rejected } = await keepValidEmails(
+      p.emails.map((e) => e.address),
+      { website: p.website },
+      mx,
+      cache,
+    );
+    const byAddress = new Map(p.emails.map((e) => [e.address.toLowerCase(), e]));
+    p.emails = valid.map((address) => ({ ...(byAddress.get(address) ?? { address, type: classifyEmail(address, p.website) }), address, mxValid: true }));
+    p.rejectedEmails = rejected.length ? rejected.slice(0, 10) : undefined;
+  }
+  for (const [d, v] of cache) run.mx[d] = v;
 }

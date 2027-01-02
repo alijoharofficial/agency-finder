@@ -15,6 +15,8 @@ export const createJobRunSchema = z.object({
 export const enrichCompanySchema = z.object({
   companyId: z.string().min(1).max(200),
   includeBigBrand: z.boolean().optional(),
+  /** Use Hunter / Snov.io credits for this company (a separate, confirmed click). */
+  useCredits: z.boolean().optional(),
 });
 
 export const profileSchema = z.object({

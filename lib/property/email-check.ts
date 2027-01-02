@@ -1,30 +1,10 @@
-// Property Agent Finder: which published email to accept, and its type. Pure rules (no network)
-// except `chooseEmail`, which takes the MX lookup as an argument. Unit tested.
-//
-// Accepted only when: the format is valid, it was published on the agent's site, it is not a
-// junk / role address we never contact, it belongs to the agent (site domain, free-mail, a
-// brokerage or a real-estate domain — not the web designer, IDX vendor or tracker), and its domain
-// has working MX records. Never guessed or created. "Format and domain checked" — not "verified".
-import { baseDomain, FREE_MAIL_DOMAINS, isJunkEmail } from "@/lib/crawler/extract";
+// Property Agent Finder: which published email to accept, and its type. The accept / reject
+// rules are the shared ones (lib/shared/email-rules.ts) with brokerage domains allowed; this file
+// adds the Personal / Team / Office type and the preference order. Never guessed or created.
+// "Format and domain checked" — not "verified".
+import { baseDomain } from "@/lib/crawler/extract";
+import { emailRejectReason, validFormat as sharedValidFormat } from "@/lib/shared/email-rules";
 import type { EmailType } from "./types";
-
-const EMAIL_FORMAT_RE = /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
-
-/** Role addresses we never contact (in addition to the shared junk rules). */
-const NEVER_LOCAL_RE =
-  /^(?:no-?reply|do-?not-?reply|donotreply|privacy|abuse|webmaster|postmaster|hostmaster|mailer-daemon|bounce[s]?|unsubscribe|dmca|legal|compliance|security|spam|root|wordpress|wpadmin|support|helpdesk|billing|test|example|sample|user|username|email|name|your\.?name|yourname|you)$/i;
-
-/** Website builders, IDX / CRM vendors, trackers and hosting — their addresses are never the agent's. */
-const VENDOR_DOMAINS = [
-  "wix.com", "wixpress.com", "squarespace.com", "weebly.com", "godaddy.com", "secureserver.net", "wordpress.com",
-  "wpengine.com", "webflow.io", "duda.co", "site123.com", "jimdo.com", "strikingly.com", "hostgator.com", "bluehost.com",
-  "kvcore.com", "insiderealestate.com", "boomtownroi.com", "realgeeks.com", "sierrainteractive.com", "placester.com",
-  "agentfire.com", "luxurypresence.com", "lofty.com", "chime.me", "ihomefinder.com", "idxbroker.com", "showcaseidx.com",
-  "buyingbuddy.com", "flexmls.com", "fbsdata.com", "realtyna.com", "homesnap.com", "zillow.com", "trulia.com",
-  "realtor.com", "move.com", "homes.com", "redfin.com", "google.com", "googlemail.com", "facebook.com", "sentry.io",
-  "hotjar.com", "hubspot.com", "mailchimp.com", "constantcontact.com", "sendgrid.net", "mailgun.org", "zendesk.com",
-  "cloudflare.com", "example.com", "example.org", "test.com", "domain.com", "yourdomain.com",
-];
 
 /** Brokerage email domains (the agent's brokerage mailbox is still theirs). */
 export const BROKERAGE_EMAIL_DOMAINS = [
@@ -33,9 +13,6 @@ export const BROKERAGE_EMAIL_DOMAINS = [
   "russlyon.com", "westusa.com", "myhomegroup.com", "realtyexecutives.com", "longrealty.com", "sothebysrealty.com",
   "howardhanna.com", "weichert.com", "bhgre.com", "evrealestate.com", "unitedrealestate.com", "joinreal.com", "onereal.com",
 ];
-
-/** Domains that are clearly a real-estate business of their own (vanity domain of the agent / team). */
-const REAL_ESTATE_DOMAIN_RE = /realt|estate|homes?|house|propert|broker|sells|living|group|team|agent|^az|az$|arizona|phoenix|mesa|gilbert|chandler|scottsdale|glendale|peoria/i;
 
 const OFFICE_LOCAL_RE = /^(?:info|contact|contactus|office|hello|hi|inquir(?:y|ies)|enquir(?:y|ies)|sales|mail|frontdesk|reception|general|admin|listings|leads|homes|realty|main)\d*$/i;
 const TEAM_LOCAL_RE = /team|group|crew|partners|associates/i;
@@ -47,28 +24,13 @@ export interface EmailContext {
   siteName?: string;
 }
 
-export function validFormat(address: string): boolean {
-  return address.length <= 254 && EMAIL_FORMAT_RE.test(address.toLowerCase());
-}
+export const validFormat = sharedValidFormat;
 
 const domainOf = (e: string) => e.slice(e.lastIndexOf("@") + 1).toLowerCase();
-const inList = (d: string, list: string[]) => list.some((x) => d === x || d.endsWith(`.${x}`));
 
-/** Why an address is rejected before the MX check, or undefined when it may be used. */
+/** Why an address is rejected before the MX check, or undefined when it may be used (shared rules + brokerages). */
 export function rejectReason(address: string, ctx: EmailContext): string | undefined {
-  const e = address.trim().toLowerCase();
-  if (!validFormat(e)) return "invalid format";
-  if (isJunkEmail(e)) return "placeholder, file name or tracker address";
-  const local = e.slice(0, e.lastIndexOf("@"));
-  const domain = domainOf(e);
-  if (NEVER_LOCAL_RE.test(local)) return `${local}@ is a role address we never contact`;
-  if (inList(domain, VENDOR_DOMAINS)) return `${domain} belongs to a website builder, IDX vendor or tracker`;
-  const base = baseDomain(domain);
-  if (ctx.siteDomain && base === baseDomain(ctx.siteDomain)) return undefined;
-  if (FREE_MAIL_DOMAINS.has(domain)) return undefined;
-  if (inList(domain, BROKERAGE_EMAIL_DOMAINS)) return undefined;
-  if (REAL_ESTATE_DOMAIN_RE.test(base.split(".")[0])) return undefined;
-  return `${domain} looks like another company (not the agent's or brokerage's domain)`;
+  return emailRejectReason(address, { website: ctx.siteDomain, extraDomains: BROKERAGE_EMAIL_DOMAINS });
 }
 
 const words = (s?: string) =>

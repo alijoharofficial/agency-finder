@@ -1,7 +1,7 @@
 // Decision-maker waterfall for one agency. Provider calls are injected (see job.ts), so this
 // file holds only the decision logic — unit tested with fakes.
 import { baseDomain, genericRank, hostOf, isGenericEmail } from "@/lib/crawler/extract";
-import { applyPattern, isDecisionMakerTitle, titleRank } from "@/lib/crawler/people";
+import { isDecisionMakerTitle, titleRank } from "@/lib/crawler/people";
 import type { Agency, DecisionMaker, DmEmailStatus, DmSource, EmailPattern } from "@/lib/types";
 import type { FoundEmail, HunterDomainResult } from "./providers/hunter";
 import type { SerperPerson } from "./providers/serper";
@@ -55,7 +55,7 @@ export function bestGenericEmail(a: Agency): string | undefined {
 }
 
 /**
- * Waterfall: website → Serper → Hunter → Snov.io → pattern guess → generic fallback.
+ * Waterfall: website → Serper → Hunter → Snov.io → generic fallback. Emails are never guessed.
  * Stops as soon as a verified decision-maker email is found.
  */
 export async function enrichAgency(a: Agency, deps: WaterfallDeps): Promise<DecisionMaker> {
@@ -165,16 +165,8 @@ export async function enrichAgency(a: Agency, deps: WaterfallDeps): Promise<Deci
     } else if (r === null) note("snov: no email found");
   }
 
-  // 5. FREE — pattern guess from the company's email format.
-  if (person && !best && pattern) {
-    const guess = applyPattern(pattern, person.name, domain);
-    if (guess) {
-      note(`pattern: ${guess} from ${pattern}`);
-      await offer({ email: guess, status: "unverified_guess", source: "pattern" });
-    }
-  } else if (person && !best && !pattern) {
-    note("pattern: unknown company email format");
-  }
+  // 5. No guessing: an email is never built from a name and the company's email format.
+  if (person && !best) note("no published or provider email for this person — nothing is guessed");
 
   // 6. Fallback: best generic inbox + LinkedIn (done() fills these in).
   if (!best) note(generic ? `fallback: generic ${generic}` : "fallback: no email available");
