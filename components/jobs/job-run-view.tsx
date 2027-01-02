@@ -37,6 +37,7 @@ import { apiFetch, useApi } from "@/lib/client";
 import { TIER_ORDER, WORK_SETUP_LABEL, type JobCompany, type JobRun, type JobTier } from "@/lib/jobs/types";
 import { cn } from "@/lib/utils";
 import type { JSearchUsageInfo } from "./jobs-home";
+import { DncNote } from "@/components/dnc/dnc-note";
 
 const MAX_RETRIES = 3;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -345,6 +346,7 @@ export function JobRunView({ id }: { id: string }) {
                 <Download /> Emails CSV
               </a>
             </Button>
+            <DncNote tool="jobs" runId={run.id} />
             <Button asChild variant="ghost">
               <Link href="/jobs#new">
                 <Plus /> New search

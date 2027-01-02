@@ -1,11 +1,14 @@
-# Resource Pitcher
+# Finder.io
 
-**Resource Pitcher** *by TECH24* — *Find the teams that need you, and pitch yourself.*
+**Finder.io** *by TECH24* — *Find the right people to contact.* (Formerly Resource Pitcher.)
 
-A private web portal with two tools:
+A private web portal with three tools:
 
 - **Agency Finder** finds marketing agencies within a chosen radius anywhere in Malaysia through the **official Google Places API (New)**. It scans their websites for emails and social links, checks mail servers (MX) and enriches decision-makers.
 - **Job Finder** finds companies around Kuala Lumpur that are hiring for your skills, through **JSearch** (RapidAPI). It filters jobs by area, pay and relevance, groups them by company, finds who to contact and exports a lead sheet to pitch yourself as the resource.
+- **Property Agent Finder** finds real estate agents and small teams around Phoenix, Arizona through the **official Google Places API (New)**, checks each agent's own website for a published email, scores them and tracks your outreach. See [Property Agent Finder](#property-agent-finder).
+
+A shared **Do Not Contact** list (emails or domains, CSV import) is removed from every new export of all three tools.
 
 It handles data only. There's no CRM and no email sending; you send the emails yourself from Gmail.
 
@@ -75,7 +78,7 @@ proxy.ts            protects every page and API route except /login
 tests/              vitest: grid, haversine, dedupe, extraction, junk filter, crawler, caps
 ```
 
-**Brand colours** are CSS variables at the top of `app/globals.css` (`--brand-primary`, `--brand-accent`, `--brand-accent-2`, `--brand-accent-strong`). Change them there and the whole app updates. **Logo:** the Resource Pitcher mark is `public/favicon.svg` (also `app/favicon.ico`, `app/icon.png`, `app/apple-icon.png`); replace those files to change it. The "by TECH24" wordmark uses `public/tech24-logo.svg` if you add one, otherwise text.
+**Brand colours** are CSS variables at the top of `app/globals.css` (`--brand-primary`, `--brand-accent`, `--brand-accent-2`, `--brand-accent-strong`). Change them there and the whole app updates. **Logo:** the Finder.io mark is `public/favicon.svg` (also `app/favicon.ico`, `app/icon.png`, `app/apple-icon.png`); replace those files to change it. The "by TECH24" wordmark uses `public/tech24-logo.svg` if you add one, otherwise text.
 
 ---
 
@@ -111,7 +114,7 @@ Without a Places key you're in demo mode. Without Redis, data is kept in memory 
 ### 1. Push to GitHub
 
 ```bash
-git init && git add -A && git commit -m "Resource Pitcher"
+git init && git add -A && git commit -m "Finder.io"
 gh repo create agency-finder --private --source=. --push
 ```
 
@@ -231,13 +234,31 @@ Google Places Text Search `"<company> Kuala Lumpur"` (website, phone, address, M
 | Big brand | Apply through the job link only |
 | Job board | The poster is a job board, not the employer |
 
-**Export .xlsx** (`resource-pitcher-jobs-YYYY-MM-DD.xlsx`): **Summary** (counts per tier and job type), **Jobs** (all kept companies by score), **Filtered out** (job, company, reason) and **Leads** with exactly these columns:
+**Export .xlsx** (`finder-io-jobs-YYYY-MM-DD.xlsx`): **Summary** (counts per tier and job type), **Jobs** (all kept companies by score), **Filtered out** (job, company, reason) and **Leads** with exactly these columns:
 
 `first_name, email, agency, personal_line, status, last_step, thread_id, last_sent, start_date, job_title, job_link, posted_date, job_type, work_setup, tier`
 
 `status` is Active for Job A/B and Hold otherwise; `last_step` is 0; `first_name` falls back to "<Company> team". **Emails CSV** is a one-column `email` file for verification. Both appear in the Dashboard's recent exports.
 
 Without `JSEARCH_API_KEY`, Job Finder uses about 20 made-up jobs (on `.demo` domains) so you can try the whole flow for free.
+
+## Property Agent Finder
+
+Page: `/property-agents`. Cities, search terms and the large-brokerage list are editable in **Settings → Property Agent Finder**. The defaults are Phoenix, Mesa, Gilbert, Chandler, Glendale, Peoria and Scottsdale (AZ), searched with "real estate agent", "realtor" and "real estate team".
+
+1. **Search.** The search makes one Google Places (New) Text Search request per city × term, for example "real estate agent in Mesa, AZ". It uses `regionCode=US` and a minimal field mask. You choose a result limit of 5, 25 (default) or 50 agents. The search stops as soon as the limit is reached. Before anything is sent, a dialog shows the maximum number of requests and asks you to confirm. Zillow, Realtor.com and Google pages are never scraped.
+2. **Website check.** The agent's own site is checked: the home page plus contact, about and team pages. robots.txt is respected. The check looks for a published business email, agent name, lead form and home-search/IDX widget. It costs no Google requests.
+3. **Find email** (only on click, only when the website has no email). The app tries Hunter Domain Search first. Snov.io runs only if Hunter finds nothing and the website published an agent name. The dialog shows the credits first. Only emails on the agent's own domain are kept, and pattern guesses are never used. Each email records its source: Website, Hunter or Snov.io. Nothing is guessed: missing data stays blank.
+4. **Dedupe** by Google place ID, website domain (or domain + path on shared brokerage/portal sites such as kw.com) and email.
+5. **Score /100.** The points are: +30 business email (free-mail is not counted), +25 solo agent or small team, +20 home search or lead form, +15 working website, +10 office phone. Each line shows its reason. Large brokerage offices are marked **Review**.
+6. **Track.** Licence checked and Listing seen are manual ticks (see the [AZRE public database](https://services.azre.gov/publicdatabase/)). The statuses are New, Reviewed, Ready, Contacted, Replied, Demo booked, Client and Not interested. You can filter by city, score, email and status, search, sort, and change status in bulk.
+7. **Export** `finder-io-property-agents-YYYY-MM-DD.xlsx`. By default it includes only "Ready" agents; Do Not Contact matches are always removed. Columns: Agent, Brokerage, City, State, Email, Email source, Office phone, Website, Score, Licence checked, Listing seen, Status, Email 1, Email 2, Email 3, Reply, Do not contact, Notes, Timezone (America/Phoenix).
+
+**Storage.** Google content is kept for `PLACES_DATA_TTL_DAYS` (30) in new `pa:*` keys. Your status, licence, listing and notes are kept permanently.
+
+## Free tier limits
+
+**Settings → Monthly limits** sets the limit for Google, JSearch, Hunter, Snov.io and Serper. Each one defaults to its environment variable. The dashboard warns at 80 %, and new searches are blocked at 95 %. Every Google request is counted by tool and type, including extra result pages and failed-then-refunded attempts. **Settings → Test connection** tests each service and shows its cost first.
 
 ## Cost & safety notes
 

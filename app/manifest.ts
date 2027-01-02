@@ -2,9 +2,9 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Resource Pitcher by TECH24",
-    short_name: "Resource Pitcher",
-    description: "Find the teams that need you, and pitch yourself.",
+    name: "Finder.io by TECH24",
+    short_name: "Finder.io",
+    description: "Find the right people to contact.",
     start_url: "/",
     display: "standalone",
     background_color: "#050c1b",

@@ -2,8 +2,8 @@ import { cn } from "@/lib/utils";
 
 const HAS_LOGO = process.env.NEXT_PUBLIC_HAS_LOGO === "1";
 
-export const PRODUCT_NAME = "Resource Pitcher";
-export const PRODUCT_TAGLINE = "Find the teams that need you, and pitch yourself.";
+export const PRODUCT_NAME = "Finder.io";
+export const PRODUCT_TAGLINE = "Find the right people to contact.";
 
 /** TECH24 mark: uses /public/tech24-logo.svg if present at build time, otherwise a text wordmark. */
 export function Tech24Mark({ className }: { className?: string }) {
@@ -18,7 +18,7 @@ export function Tech24Mark({ className }: { className?: string }) {
   );
 }
 
-/** Resource Pitcher mark: your /public/favicon.svg, shown as-is (same file as the favicon and app icons). */
+/** Finder.io mark: your /public/favicon.svg, shown as-is (same file as the favicon and app icons). */
 export function LogoMark({ className, title }: { className?: string; title?: string }) {
   return (
     // eslint-disable-next-line @next/next/no-img-element

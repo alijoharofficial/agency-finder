@@ -143,7 +143,14 @@ function failureReason(o: Extract<FetchOutcome, { ok: false }>): { reason: strin
  * Crawl a website's homepage + likely contact/about/team pages (max 6 pages, 10 s each) and
  * collect emails, socials, named people and lead-score signals.
  */
-export async function scanWebsite(website: string): Promise<ScanResult> {
+export interface ScanOptions {
+  /** Titles that count as a named person (default: business roles; Property Agent Finder passes realtor titles). */
+  titleRe?: RegExp;
+  /** Called with each fetched page (same domain) so a caller can read its own signals. */
+  inspect?: (html: string, url: string) => void;
+}
+
+export async function scanWebsite(website: string, opts: ScanOptions = {}): Promise<ScanResult> {
   const started = Date.now();
   const left = () => SITE_BUDGET_MS - (Date.now() - started);
   const empty = (reason: string, state: "failed" | "blocked", extra: Partial<SiteInfo> = {}): ScanResult => ({
@@ -216,7 +223,8 @@ export async function scanWebsite(website: string): Promise<ScanResult> {
     for (const e of extractEmails(p.html)) emailSet.add(e);
     const pageLinks = p === pages[0] ? homeLinks : extractLinks(p.html, p.url);
     if (p !== pages[0]) links.push(...pageLinks);
-    people.push(...extractPeople(p.html));
+    people.push(...extractPeople(p.html, opts.titleRe));
+    opts.inspect?.(p.html, p.url);
     const s = detectSignals(p.html, pageLinks);
     signals.agencyKeywords ||= s.agencyKeywords;
     signals.hiring ||= s.hiring;

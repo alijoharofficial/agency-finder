@@ -1,5 +1,6 @@
 import "server-only";
 import { config, currentMonthKey } from "@/lib/config";
+import { limitFor } from "@/lib/limits";
 import { getStore } from "@/lib/storage";
 import type { Provider } from "@/lib/types";
 import { PROVIDERS } from "@/lib/types";
@@ -26,8 +27,9 @@ export function providerConfigured(p: Provider): boolean {
   return Boolean(config.serperApiKey);
 }
 
-export function providerLimit(p: Provider): number {
-  return p === "hunter" ? config.hunterMonthlyLimit : p === "snov" ? config.snovMonthlyLimit : config.serperMonthlyLimit;
+/** Monthly limit: Settings value, else HUNTER_/SNOV_/SERPER_MONTHLY_LIMIT. */
+export async function providerLimit(p: Provider): Promise<number> {
+  return limitFor(p);
 }
 
 const usedKey = (p: Provider, month = currentMonthKey()) => `credits:${p}:${month}`;
@@ -40,7 +42,7 @@ export async function providerState(p: Provider): Promise<ProviderState> {
     store.getJson<number>(usedKey(p, month)),
     store.getJson<{ reason: string; at: number }>(unavailableKey(p, month)),
   ]);
-  const limit = providerLimit(p);
+  const limit = await providerLimit(p);
   const u = Number(used ?? 0);
   return { provider: p, configured: providerConfigured(p), month, used: u, limit, left: Math.max(0, limit - u), unavailable: unavailable ?? undefined };
 }
@@ -54,7 +56,7 @@ export async function reserveCredits(p: Provider, n = 1): Promise<boolean> {
   const store = getStore();
   if (await store.getJson(unavailableKey(p))) return false;
   const total = await store.incrKey(usedKey(p), n, MONTH_TTL_S);
-  if (total > providerLimit(p)) {
+  if (total > (await providerLimit(p))) {
     await store.incrKey(usedKey(p), -n);
     return false;
   }

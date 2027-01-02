@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/page-header";
 import { JSearchCard, ProfileSection } from "./profile-section";
+import { ConnectionTests, LimitsEditor, PropertySettingsEditor } from "./tools-settings";
 import { Stagger, StaggerItem } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ export function SettingsView() {
   const [result, setResult] = useState<TestKeyResponse | null>(null);
 
   async function testKey() {
+    if (!window.confirm("Test the Google key? Cost: 1 Google request (1 result, IDs only), counted in your monthly limit.")) return;
     setTesting(true);
     try {
       const r = await apiFetch<TestKeyResponse>("/api/settings/test-key", { method: "POST" });
@@ -49,7 +51,7 @@ export function SettingsView() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Connections, free-tier limits and your Job Finder profile. Keys and limits come from environment variables." />
+      <PageHeader title="Settings" description="Connections, monthly limits, Property Agent Finder lists and your Job Finder profile. Keys stay in Vercel environment variables and never reach the browser." />
       {loading && !data ? (
         <div className="grid gap-4 md:grid-cols-2">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -77,7 +79,7 @@ export function SettingsView() {
                 <Button onClick={testKey} disabled={testing || !data.placesKeyConnected} variant="outline">
                   {testing ? <Loader2 className="animate-spin" /> : <Zap />} Test API key
                 </Button>
-                <p className="text-xs text-muted-foreground">Makes 1 minimal Text Search request (counted toward your monthly cap).</p>
+                <p className="text-xs text-muted-foreground">Cost: 1 Google request (1 result, IDs only), counted in your monthly limit. Failed requests are not counted.</p>
                 {result && (
                   <p role="status" className={cn("rounded-xl p-3 text-sm", result.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger")}>
                     {result.message}
@@ -117,7 +119,7 @@ export function SettingsView() {
                 <CardTitle className="flex items-center gap-2">
                   <Gauge className="size-4 text-link" /> Request limits
                 </CardTitle>
-                <CardDescription>Hard caps protect you from unexpected Google bills. Runs stop cleanly when a cap is reached.</CardDescription>
+                <CardDescription>Hard caps protect you from unexpected Google bills. Runs stop cleanly when a cap is reached. Change the monthly limit under Monthly limits below.</CardDescription>
               </CardHeader>
               <CardContent>
                 <dl className="grid grid-cols-2 gap-3 text-sm">
@@ -149,6 +151,13 @@ export function SettingsView() {
           </StaggerItem>
         </Stagger>
       ) : null}
+      <div className="mt-8 grid gap-4 lg:grid-cols-2">
+        <ConnectionTests />
+        <LimitsEditor />
+      </div>
+      <section className="mt-4">
+        <PropertySettingsEditor />
+      </section>
       <ProviderSection />
       <section className="mt-8">
         <ProfileSection />
@@ -212,6 +221,7 @@ function ProviderCard({ p, onTested }: { p: ProviderStateInfo; onTested: () => v
   const pct = p.limit ? Math.min(100, (100 * p.used) / p.limit) : 0;
 
   async function test() {
+    if (p.provider === "serper" && !window.confirm("Test Serper? Cost: 1 Serper search from your monthly limit.")) return;
     setTesting(true);
     try {
       const r = await apiFetch<TestKeyResponse>("/api/settings/test-provider", { method: "POST", body: JSON.stringify({ provider: p.provider }) });
