@@ -1,36 +1,47 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { config } from "@/lib/config";
-import { isUnavailable, markUnavailable, providerConfigured, refundCredits, reserveCredits } from "@/lib/enrich/ledger";
-import { ProviderError } from "@/lib/enrich/providers/common";
-import { hunterDomainSearch } from "@/lib/enrich/providers/hunter";
-import { snovEmailFinder } from "@/lib/enrich/providers/snov";
+import { baseDomain, hostOf } from "@/lib/crawler/extract";
+import { checkMx } from "@/lib/crawler/mx";
 import { mapLimit, scanWebsite } from "@/lib/crawler/scan";
-import { splitName } from "@/lib/crawler/people";
+import { dncMatch, loadDncIndex, type DncIndex } from "@/lib/dnc";
+import { azDate } from "@/lib/exports-log";
 import { googleUsage, GoogleCapError, refundGoogle, reserveGoogle, startable } from "@/lib/limits";
 import { explainPlacesError } from "@/lib/places/errors";
 import { PlacesApiError, searchText, type GooglePlace } from "@/lib/places/google";
 import { RunError } from "@/lib/pipeline/errors";
 import { getStore } from "@/lib/storage";
-import { AGENT_TITLE_RE, brokerageOffice, cityFromAddress, emailDomain, HOME_SEARCH_RE, matchBrokerage, scoreAgent, siteKeyOf } from "./score";
-import { getPropertyRun, getPropertySettings, listAgents, savePropertyRun, updateAgent } from "./store";
-import { propertyEstimate, RESULT_LIMITS, type AgentEmail, type PropertyAgent, type PropertyRun, type ResultLimit } from "./types";
+import { chooseEmail, type FoundEmail, type MxLookup } from "./email-check";
+import { AGENT_TITLE_RE, brokerageFromDomain, brokerageOffice, HOME_SEARCH_RE, matchBrokerage, scoreSaved, siteKeyOf } from "./score";
+import { areaSteps, initialQueue, nextPage, requestBudget, stepLabel, type RequestBudget } from "./search-plan";
+import { backfillSeen, getSeen, indexShown, lookupShown, markSeen, nameKey, type SeenRecord } from "./seen";
+import { pageEmails, REALTOR_PATHS, siteName, sitePhone } from "./site";
+import { getPropertyRun, getPropertySettings, getSavedAgents, savePropertyRun, saveAgent } from "./store";
+import {
+  EMAIL_CHECK_LABEL,
+  EMPTY_COUNTERS,
+  RESULT_LIMITS,
+  WEBSITE_ERROR_TRIES,
+  type Candidate,
+  type PropertyRun,
+  type ResultLimit,
+  type SavedAgent,
+  type SearchStep,
+} from "./types";
 
-const FIELD_MASK = [
-  "places.id",
-  "places.displayName",
-  "places.formattedAddress",
-  "places.nationalPhoneNumber",
-  "places.websiteUri",
-  "places.googleMapsUri",
-  "places.businessStatus",
-].join(",");
+// Google returns only the Place ID, website, status and location — nothing else is asked for or
+// stored. Everything shown (name, phone, email) is read from the agent's own website.
+const FIELD_MASK = ["places.id", "places.websiteUri", "places.businessStatus", "places.location", "nextPageToken"].join(",");
 
-const STEP_BUDGET_MS = 40_000;
+const STEP_BUDGET_MS = 45_000;
+/** Start a website batch only with this much time left (a site may take up to ~28 s). */
+const SCAN_NEEDS_MS = 31_000;
+const SEARCH_NEEDS_MS = 12_000;
 const SCAN_BATCH = 4;
-const LOCK_TTL_S = 75;
+const LOCK_TTL_S = 80;
 
 const lockKey = (id: string) => `pa:lock:${id}`;
+const dayKey = () => `pa:google:day:${azDate()}`;
 
 async function withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
   const store = getStore();
@@ -44,92 +55,101 @@ async function withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
 
 async function mustGet(id: string): Promise<PropertyRun> {
   const run = await getPropertyRun(id);
-  if (!run) throw new RunError("Property search not found (Google data is kept 30 days).", 404);
+  if (!run) throw new RunError("Property search not found (searches are kept 30 days).", 404);
   return run;
 }
 
 function log(run: PropertyRun, message: string, level: "info" | "warn" | "error" = "info") {
   run.log.unshift({ at: Date.now(), level, message });
-  run.log = run.log.slice(0, 200);
+  run.log = run.log.slice(0, 300);
 }
 
 const clean = (list: string[]) => [...new Set(list.map((x) => x.trim()).filter(Boolean))];
 
+// ─── Estimate and create ────────────────────────────────────────────────────────────────
+
 export interface PropertyEstimateResult {
   demo: boolean;
-  queries: number;
-  requests: number;
-  pageSize: number;
-  used: number;
-  limit: number;
-  startable: number;
+  budget: RequestBudget;
+  monthUsed: number;
+  monthLimit: number;
   blocked: boolean;
   message?: string;
 }
 
-/** Google requests a search will use at most, checked against the monthly limit (95 % rule). */
-export async function estimatePropertySearch(input: { cities: string[]; terms: string[]; limit: number }): Promise<PropertyEstimateResult> {
-  const cities = clean(input.cities);
-  const terms = clean(input.terms);
-  const est = propertyEstimate(cities.length, terms.length, input.limit);
+async function dailyUsed(): Promise<number> {
+  return Number((await getStore().getJson<number>(dayKey())) ?? 0);
+}
+
+/** The most Google requests a search may use: your choice, capped by the per-search, daily and monthly limits. */
+export async function estimatePropertySearch(input: { maxRequests?: number }): Promise<PropertyEstimateResult> {
+  const settings = await getPropertySettings();
   const demo = config.demoMode;
-  const g = await googleUsage();
-  const can = startable(g.used, g.limit);
-  const blocked = !demo && (can === 0 || est.requests > can);
+  const [g, today] = await Promise.all([googleUsage(), dailyUsed()]);
+  const budget = requestBudget({
+    asked: input.maxRequests,
+    perRun: settings.maxRequestsPerRun,
+    dailyLimit: settings.dailyRequestLimit,
+    dailyUsed: today,
+    monthlyStartable: startable(g.used, g.limit),
+  });
+  const blocked = !demo && budget.max === 0;
   return {
     demo,
-    ...est,
-    used: g.used,
-    limit: g.limit,
-    startable: can,
+    budget,
+    monthUsed: g.used,
+    monthLimit: g.limit,
     blocked,
     message: demo
       ? "No Google key — this search uses demo data and no requests."
-      : can === 0
-        ? `Google is at ${g.used} of ${g.limit} requests this month (95 % or more) — new searches are blocked. Raise the limit in Settings or wait for the 1st.`
-        : est.requests > can
-          ? `This search needs up to ${est.requests} requests but only ${can} can start this month. Pick fewer cities or terms.`
-          : undefined,
+      : !blocked
+        ? undefined
+        : budget.limitedBy === "daily limit"
+          ? `Today's limit for this tool is used (${today} of ${settings.dailyRequestLimit} Google requests). It resets at midnight Arizona time — or raise it in Settings.`
+          : budget.limitedBy === "monthly limit"
+            ? `Google is at ${g.used} of ${g.limit} requests this month (95 % or more) — new searches are blocked. Raise the limit in Settings or wait for the 1st.`
+            : "The per-search request limit in Settings is 0 — raise it to search.",
   };
 }
 
-export async function createPropertyRun(input: { cities: string[]; terms: string[]; limit: number; confirmed: boolean }): Promise<PropertyRun> {
+export async function createPropertyRun(input: { cities: string[]; terms: string[]; limit: number; maxRequests?: number; confirmed: boolean }): Promise<PropertyRun> {
   if (!input.confirmed) throw new RunError("Confirm the Google request estimate first.", 400);
   const cities = clean(input.cities);
   const terms = clean(input.terms);
   if (!cities.length || !terms.length) throw new RunError("Pick at least one city and one search term.", 400);
-  if (!(RESULT_LIMITS as readonly number[]).includes(input.limit)) throw new RunError("Result limit must be 5, 25 or 50.", 400);
+  if (!(RESULT_LIMITS as readonly number[]).includes(input.limit)) throw new RunError("Agents with email must be 5, 25 or 50.", 400);
   const settings = await getPropertySettings();
-  const est = await estimatePropertySearch({ cities, terms, limit: input.limit });
+  const est = await estimatePropertySearch({ maxRequests: input.maxRequests });
   if (est.blocked) throw new RunError(est.message ?? "Google limit reached.", 409);
 
+  const backfilled = await backfillSeen();
   const now = Date.now();
-  const queries = terms.flatMap((term) => cities.map((city) => ({ city, term })));
   const run: PropertyRun = {
     id: randomUUID().slice(0, 8) + now.toString(36),
+    version: 2,
     createdAt: now,
     updatedAt: now,
     demo: est.demo,
     status: "running",
-    stage: "search",
-    params: { cities, terms, limit: input.limit as ResultLimit, state: settings.state },
-    queries,
-    cursor: 0,
-    pageSize: est.pageSize,
-    requestsPlanned: est.demo ? 0 : est.requests,
+    stage: "work",
+    params: { cities, terms, limit: input.limit as ResultLimit, state: settings.state, maxRequests: est.demo ? 0 : est.budget.max },
+    queue: initialQueue(cities, terms),
+    cityPoints: {},
+    areasPlanned: [],
+    candidates: [],
+    candCursor: 0,
+    counters: { ...EMPTY_COUNTERS },
     requestsUsed: 0,
-    emptyQueries: 0,
-    duplicates: 0,
-    agents: [],
-    scanCursor: 0,
+    newIds: [],
     errors: [],
     log: [],
   };
+  if (backfilled) log(run, `Added ${backfilled} agents saved earlier to the seen list (once).`);
   log(
     run,
     est.demo
       ? "Demo mode (no GOOGLE_PLACES_API_KEY): sample agents, no requests used."
-      : `Search created: ${queries.length} Google request${queries.length === 1 ? "" : "s"} at most (${est.pageSize} result${est.pageSize === 1 ? "" : "s"} each), stopping at ${input.limit} agents.`,
+      : `Search created: up to ${est.budget.max} Google request${est.budget.max === 1 ? "" : "s"} (${est.budget.limitedBy}), stopping at ${input.limit} new agents with email.`,
   );
   await savePropertyRun(run);
   return run;
@@ -137,411 +157,454 @@ export async function createPropertyRun(input: { cities: string[]; terms: string
 
 // ─── Steps ──────────────────────────────────────────────────────────────────────────────
 
+/** Dependencies a test can replace (mock Google, websites and DNS). */
+export const propertyDeps = {
+  searchText,
+  scanWebsite,
+  mx: ((domain: string) => checkMx(domain)) as MxLookup,
+};
+
+/** One step: website batches first (so found agents are saved quickly), then the next Google search. */
 export async function stepPropertyRun(id: string): Promise<PropertyRun> {
   return withLock(id, async () => {
     const run = await mustGet(id);
-    if (run.status !== "running") return run;
-    const deadline = Date.now() + STEP_BUDGET_MS;
-    if (run.stage === "search") await stepSearch(run, deadline);
-    if (run.stage === "scan" && Date.now() < deadline - 5000) await stepScan(run);
-    if (run.stage === "done") finish(run);
+    if (run.version !== 2 || run.status !== "running") return run;
+    const started = Date.now();
+    const left = () => STEP_BUDGET_MS - (Date.now() - started);
+    const dnc = await loadDncIndex();
+    while (run.status === "running") {
+      if (run.counters.newWithEmail >= run.params.limit) {
+        finish(run, "limit");
+        break;
+      }
+      if (run.candCursor < run.candidates.length) {
+        if (left() < SCAN_NEEDS_MS) break;
+        await scanBatch(run, dnc);
+        await savePropertyRun(run);
+        continue;
+      }
+      if (!run.demo && run.requestsUsed >= run.params.maxRequests) {
+        finish(run, "requests");
+        break;
+      }
+      const step = nextStep(run);
+      if (!step) {
+        finish(run, "empty");
+        break;
+      }
+      if (left() < SEARCH_NEEDS_MS) {
+        run.queue.unshift(step);
+        break;
+      }
+      await searchStep(run, step, dnc);
+      await savePropertyRun(run);
+    }
+    await addSuggestion(run);
     await savePropertyRun(run);
     return run;
   });
+}
+
+async function addSuggestion(run: PropertyRun) {
+  if (run.stage !== "done" || !run.suggestion || run.suggestion.includes("Try ")) return;
+  const city = await suggestCity(run);
+  run.suggestion += city ? ` Try ${city}.` : " Try another search term, or add cities in Settings.";
 }
 
 export async function stopPropertyRun(id: string): Promise<PropertyRun> {
   return withLock(id, async () => {
     const run = await mustGet(id);
     if (run.status === "running") {
-      run.status = "stopped";
-      run.stage = "done";
-      run.stopReason = "Stopped by you";
-      log(run, `Stopped by you — ${run.agents.length} agents kept.`, "warn");
+      finish(run, "stopped");
+      await addSuggestion(run);
       await savePropertyRun(run);
     }
     return run;
   });
 }
 
-function finish(run: PropertyRun) {
-  if (run.status === "running") run.status = run.errors.length && !run.agents.length && run.errors.some((e) => e.kind !== "other") ? "error" : "done";
-  const withEmail = run.agents.filter((a) => a.emails.length).length;
+/** Next search. A city's marker step adds its smaller areas once its plain searches are done. */
+function nextStep(run: PropertyRun): SearchStep | undefined {
+  for (;;) {
+    const step = run.queue.shift();
+    if (!step?.planAreas) return step;
+    if (run.areasPlanned.includes(step.city)) continue;
+    run.areasPlanned.push(step.city);
+    const areas = areaSteps(step.city, run.params.terms, run.cityPoints[step.city] ?? []);
+    if (areas.length) {
+      run.queue.unshift(...areas);
+      log(run, `${step.city}: no more pages — trying ${areas.length / run.params.terms.length} smaller areas for new agents.`);
+    }
+  }
+}
+
+async function reserveRequest(run: PropertyRun): Promise<void> {
+  const settings = await getPropertySettings();
+  const store = getStore();
+  const day = await store.incrKey(dayKey(), 1, 3 * 86400);
+  if (day > settings.dailyRequestLimit) {
+    await store.incrKey(dayKey(), -1, 3 * 86400);
+    throw new DailyCapError(settings.dailyRequestLimit);
+  }
+  try {
+    await reserveGoogle("property", "search");
+  } catch (e) {
+    await store.incrKey(dayKey(), -1, 3 * 86400);
+    throw e;
+  }
+  run.requestsUsed++;
+}
+
+async function refundRequest(run: PropertyRun): Promise<void> {
+  run.requestsUsed = Math.max(0, run.requestsUsed - 1);
+  await Promise.all([getStore().incrKey(dayKey(), -1, 3 * 86400), refundGoogle("property", "search")]);
+}
+
+class DailyCapError extends Error {
+  constructor(public limit: number) {
+    super(`Today's limit of ${limit} Google requests for Property Agent Finder is reached. It resets at midnight Arizona time — or raise it in Settings.`);
+  }
+}
+
+async function searchStep(run: PropertyRun, step: SearchStep, dnc: DncIndex) {
+  const label = stepLabel(step, run.params.state);
+  let places: GooglePlace[] = [];
+  let token: string | undefined;
+  if (run.demo) {
+    ({ places, token } = demoSearch(step));
+  } else {
+    let reserved = false;
+    try {
+      const res = await propertyDeps.searchText({
+        keyword: `${step.term} in ${step.city}, ${run.params.state}`,
+        regionCode: "US",
+        pageSize: 20,
+        pageToken: step.pageToken,
+        cell: step.area ? { lat: step.area.lat, lng: step.area.lng, radiusM: step.area.radiusM } : undefined,
+        fieldMask: FIELD_MASK,
+        maxRetries: 1,
+        beforeRequest: async () => {
+          await reserveRequest(run);
+          reserved = true;
+        },
+        afterFailure: async () => {
+          if (reserved) {
+            reserved = false;
+            await refundRequest(run);
+          }
+        },
+      });
+      places = res.places;
+      token = res.nextPageToken;
+    } catch (err) {
+      if (err instanceof GoogleCapError || err instanceof DailyCapError) {
+        run.errors.push({ query: label, kind: "limit", message: err.message, fix: "Raise the limit in Settings, or try again later.", at: Date.now() });
+        finish(run, "cap", err.message);
+        return;
+      }
+      const e = err instanceof PlacesApiError ? err : new PlacesApiError((err as Error).message, 0, true, "network");
+      const info = explainPlacesError(e);
+      run.errors.push({ query: label, kind: info.kind, message: info.title, fix: info.fix, at: Date.now() });
+      log(run, `${label}: ${info.title}. ${info.fix}`, "error");
+      console.error(`[property] run=${run.id} kind=${info.kind} status=${e.status}`);
+      if (e.stops) finish(run, "error", `${info.title}. ${info.fix}`);
+      return;
+    }
+  }
+
+  const more = nextPage(step, token);
+  if (more) run.queue.unshift(more);
+
+  const open = places.filter((p) => p.id && (!p.businessStatus || p.businessStatus === "OPERATIONAL"));
+  const pts = (run.cityPoints[step.city] ??= []);
+  for (const p of open) if (p.location && pts.length < 120) pts.push({ lat: p.location.latitude, lng: p.location.longitude });
+  run.counters.checked += open.length;
+  if (!open.length) {
+    log(run, `${label}: Google returned no results (the request worked).`, "warn");
+    return;
+  }
+
+  const seen = await getSeen(open.map((p) => p.id));
+  const inRun = new Set(run.candidates.map((c) => c.placeId));
+  const noSite: Record<string, SeenRecord> = {};
+  let queued = 0;
+  let already = 0;
+  let noWebsite = 0;
+  let blocked = 0;
+  for (const p of open) {
+    if (inRun.has(p.id)) {
+      already++;
+      continue;
+    }
+    const s = seen[p.id];
+    if (s && s.run === run.id && s.r !== "website_error") {
+      // This run already handled it in a step whose own save was lost: count it once, no duplicate.
+      inRun.add(p.id);
+      await recoverOwn(run, p.id, s);
+      continue;
+    }
+    if (s && !(s.r === "website_error" && s.n < WEBSITE_ERROR_TRIES)) {
+      already++;
+      continue;
+    }
+    if (!p.websiteUri) {
+      noWebsite++;
+      noSite[p.id] = { r: "no_email", at: Date.now(), n: 0, why: "no website on Google", run: run.id };
+      continue;
+    }
+    if (dncMatch(dnc, { websites: [siteKeyOf(p.websiteUri).shared ? undefined : p.websiteUri] })) {
+      blocked++;
+      continue;
+    }
+    inRun.add(p.id);
+    run.candidates.push({ placeId: p.id, website: p.websiteUri, city: step.city, term: step.term, tries: s?.n ?? 0 });
+    queued++;
+  }
+  await markSeen(noSite);
+  run.counters.alreadySeen += already;
+  run.counters.noWebsite += noWebsite;
+  run.counters.doNotContact += blocked;
   log(
     run,
-    `Done: ${run.agents.length} agents (${withEmail} with email), ${run.duplicates} duplicates removed, ${run.requestsUsed} Google request${run.requestsUsed === 1 ? "" : "s"} used${run.emptyQueries ? `, ${run.emptyQueries} search${run.emptyQueries === 1 ? "" : "es"} with no results` : ""}${run.errors.length ? `, ${run.errors.length} failed` : ""}.`,
-    run.errors.length ? "warn" : "info",
+    `${label}: ${open.length} result${open.length === 1 ? "" : "s"} → ${queued} new to check, ${already} already seen${noWebsite ? `, ${noWebsite} without a website` : ""}${blocked ? `, ${blocked} on Do Not Contact` : ""}.`,
   );
 }
 
-interface Known {
-  ids: Set<string>;
-  sites: Set<string>;
-  emails: Set<string>;
-}
+type ScanOutcome = { kind: "email"; agent: SavedAgent } | { kind: "no_email"; why: string } | { kind: "error"; why: string };
 
-async function knownAgents(run: PropertyRun): Promise<Known> {
-  const others = (await listAgents()).filter((a) => a.runId !== run.id);
-  const all = [...others, ...run.agents];
-  return {
-    ids: new Set(all.map((a) => a.placeId)),
-    sites: new Set(all.map((a) => a.siteKey).filter((x): x is string => Boolean(x))),
-    emails: new Set(all.flatMap((a) => a.emails.map((e) => e.address.toLowerCase()))),
-  };
-}
-
-function toAgent(p: GooglePlace, q: { city: string; term: string }, run: PropertyRun, brokerages: string[]): PropertyAgent {
-  const name = p.displayName?.text?.trim() || "Unnamed";
-  const brokerage = matchBrokerage(name, brokerages);
-  const office = brokerageOffice(name, brokerage);
-  const site = siteKeyOf(p.websiteUri);
-  const a: PropertyAgent = {
-    placeId: p.id,
-    name,
-    brokerage,
-    city: cityFromAddress(p.formattedAddress, q.city),
-    state: run.params.state,
-    address: p.formattedAddress,
-    phone: p.nationalPhoneNumber,
-    website: p.websiteUri,
-    siteKey: site.key,
-    sharedSite: site.shared || undefined,
-    mapsUrl: p.googleMapsUri,
-    term: q.term,
-    emails: [],
-    site: { scanned: false, working: null, homeSearch: false, leadForm: false, agentsListed: 0, pages: 0 },
-    review: office,
-    reviewReason: office ? `${brokerage} office — review before contacting` : undefined,
-    score: 0,
-    scoreLines: [],
-    foundAt: Date.now(),
-    runId: run.id,
-    demo: run.demo || undefined,
-  };
-  return rescore(a);
-}
-
-function rescore(a: PropertyAgent): PropertyAgent {
-  const s = scoreAgent(a);
-  return { ...a, score: s.score, scoreLines: s.lines };
-}
-
-async function stepSearch(run: PropertyRun, deadline: number) {
-  const settings = await getPropertySettings();
-  const known = await knownAgents(run);
-  while (run.cursor < run.queries.length && run.agents.length < run.params.limit && Date.now() < deadline - 8000) {
-    const q = run.queries[run.cursor];
-    const label = `"${q.term}" in ${q.city}, ${run.params.state}`;
-    let places: GooglePlace[] = [];
-    if (run.demo) {
-      places = demoPlaces(q, run.cursor, run.pageSize);
-    } else {
-      let reserved = false;
-      try {
-        const res = await searchText({
-          keyword: `${q.term} in ${q.city}, ${run.params.state}`,
-          regionCode: "US",
-          pageSize: run.pageSize,
-          fieldMask: FIELD_MASK,
-          maxRetries: 1,
-          beforeRequest: async () => {
-            await reserveGoogle("property", "search");
-            reserved = true;
-            run.requestsUsed++;
-          },
-          afterFailure: async () => {
-            if (reserved) {
-              reserved = false;
-              run.requestsUsed = Math.max(0, run.requestsUsed - 1);
-              await refundGoogle("property", "search");
-            }
-          },
-        });
-        places = res.places;
-      } catch (err) {
-        run.cursor++;
-        if (err instanceof GoogleCapError) {
-          const info = { kind: "limit", message: err.message };
-          run.errors.push({ query: label, ...info, at: Date.now() });
-          stopSearch(run, err.message);
-          return;
-        }
-        const e = err instanceof PlacesApiError ? err : new PlacesApiError((err as Error).message, 0, true, "network");
-        const info = explainPlacesError(e);
-        run.errors.push({ query: label, kind: info.kind, message: info.title, fix: info.fix, at: Date.now() });
-        log(run, `${label}: ${info.title}. ${info.fix}`, "error");
-        console.error(`[property] run=${run.id} query=${label} kind=${info.kind} status=${e.status}`);
-        if (e.stops) {
-          stopSearch(run, `${info.title}. ${info.fix}`);
-          return;
-        }
-        continue;
-      }
-    }
-    run.cursor++;
-    const open = places.filter((p) => !p.businessStatus || p.businessStatus === "OPERATIONAL");
-    if (!open.length) {
-      run.emptyQueries++;
-      log(run, `${label}: Google returned no results (the request worked).`, "warn");
+async function scanBatch(run: PropertyRun, dnc: DncIndex) {
+  const batch = run.candidates.slice(run.candCursor, run.candCursor + SCAN_BATCH);
+  // Someone else (another tab or device) may have checked these since they were queued.
+  const seen = await getSeen(batch.map((c) => c.placeId));
+  const todo: Candidate[] = [];
+  for (const c of batch) {
+    const s = seen[c.placeId];
+    if (!s || (s.r === "website_error" && s.n <= c.tries)) {
+      todo.push(c);
       continue;
     }
-    let added = 0;
-    let dupes = 0;
-    for (const p of open) {
-      if (run.agents.length >= run.params.limit) break;
-      const a = toAgent(p, q, run, settings.brokerages);
-      if (known.ids.has(a.placeId) || (a.siteKey && known.sites.has(a.siteKey))) {
-        dupes++;
-        continue;
-      }
-      known.ids.add(a.placeId);
-      if (a.siteKey) known.sites.add(a.siteKey);
-      run.agents.push(a);
-      added++;
+    if (s.run === run.id) await recoverOwn(run, c.placeId, s);
+    else run.counters.alreadySeen++;
+  }
+  const outcomes = await mapLimit(todo, SCAN_BATCH, (c) => (run.demo ? demoScan(c, run) : scanCandidate(c, run)));
+  let i = 0;
+  for (; i < todo.length; i++) {
+    if (run.counters.newWithEmail >= run.params.limit) break;
+    await record(run, todo[i], outcomes[i], dnc);
+  }
+  // Candidates not processed because the limit was reached stay unseen for later searches.
+  run.candCursor += batch.length - (todo.length - i);
+  log(run, `Checked websites: ${run.counters.newWithEmail} new with email so far.`);
+}
+
+/** A step saved this candidate but stopped before the run itself was saved: count it once, no duplicate. */
+async function recoverOwn(run: PropertyRun, placeId: string, s: SeenRecord) {
+  if (s.r === "shown") {
+    if (!run.newIds.includes(placeId) && (await getSavedAgents([placeId])).length) {
+      run.newIds.push(placeId);
+      run.counters.newWithEmail++;
     }
-    run.duplicates += dupes;
-    log(run, `${label}: ${open.length} result${open.length === 1 ? "" : "s"} → ${added} new, ${dupes} duplicate${dupes === 1 ? "" : "s"}.`);
-  }
-  if (run.cursor >= run.queries.length || run.agents.length >= run.params.limit) {
-    if (run.agents.length >= run.params.limit) log(run, `Reached your limit of ${run.params.limit} agents — remaining searches skipped (no requests used for them).`);
-    run.stage = run.agents.length ? "scan" : "done";
-  }
+  } else if (s.r === "no_email") run.counters.noEmail++;
+  else if (s.r === "website_error") run.counters.websiteErrors++;
+  else run.counters.duplicates++;
 }
 
-function stopSearch(run: PropertyRun, reason: string) {
-  run.stopReason = reason;
-  log(run, `Search stopped: ${reason}`, "error");
-  run.stage = run.agents.length ? "scan" : "done";
-  if (!run.agents.length) run.status = "error";
-}
-
-const SITE_EMAIL_LIMIT = 5;
-const GENERIC_LOCAL_RE = /^(?:info|hello|contact|office|admin|support|help|team|sales|marketing|press|media|careers|jobs|hr|privacy|legal|compliance|webmaster|noreply)\b/;
-
-async function stepScan(run: PropertyRun) {
-  const batch = run.agents.slice(run.scanCursor, run.scanCursor + SCAN_BATCH);
-  if (!batch.length) {
-    await dedupeEmails(run);
-    run.stage = "done";
+async function record(run: PropertyRun, c: Candidate, o: ScanOutcome, dnc: DncIndex) {
+  const at = Date.now();
+  if (o.kind === "error") {
+    const n = c.tries + 1;
+    run.counters.websiteErrors++;
+    await markSeen({ [c.placeId]: { r: "website_error", at, n, why: o.why, run: run.id } });
+    log(run, `${c.website}: ${o.why}${n < WEBSITE_ERROR_TRIES ? " — will retry in a later search" : " — no more retries"}.`, "warn");
     return;
   }
-  const updated = await mapLimit(batch, SCAN_BATCH, (a) => scanAgent(a, run.demo));
-  updated.forEach((a, i) => (run.agents[run.scanCursor + i] = a));
-  run.scanCursor += batch.length;
-  log(run, `Checked ${Math.min(run.scanCursor, run.agents.length)} of ${run.agents.length} websites.`);
-  if (run.scanCursor >= run.agents.length) {
-    await dedupeEmails(run);
-    run.stage = "done";
+  if (o.kind === "no_email") {
+    run.counters.noEmail++;
+    await markSeen({ [c.placeId]: { r: "no_email", at, n: c.tries + 1, why: o.why, run: run.id } });
+    return;
   }
+  const a = o.agent;
+  if (dncMatch(dnc, { emails: [a.email], websites: [a.website] })) {
+    run.counters.doNotContact++;
+    log(run, `${a.website}: on Do Not Contact — not shown.`, "warn");
+    return;
+  }
+  const key = nameKey(a.siteKey, a.agentName);
+  const hit = await lookupShown([a.email], [key]);
+  const dupOf = hit.email[a.email.toLowerCase()] ?? hit.name[key];
+  if (dupOf && dupOf !== a.placeId) {
+    run.counters.duplicates++;
+    await markSeen({ [c.placeId]: { r: "duplicate", at, n: c.tries + 1, why: hit.email[a.email.toLowerCase()] ? `same email as ${dupOf}` : `same website and name as ${dupOf}`, run: run.id } });
+    return;
+  }
+  // Save first; mark "shown" only once the record is stored.
+  await saveAgent(a);
+  await markSeen({ [c.placeId]: { r: "shown", at, n: c.tries + 1, run: run.id } });
+  await indexShown(a.placeId, a.email, key);
+  if (!run.newIds.includes(a.placeId)) run.newIds.push(a.placeId);
+  run.counters.newWithEmail++;
 }
 
-/** Drop agents whose email already belongs to another saved agent (dedupe by email). */
-async function dedupeEmails(run: PropertyRun) {
-  const known = await knownAgents({ ...run, agents: [] });
-  const keep: PropertyAgent[] = [];
-  let removed = 0;
-  for (const a of run.agents) {
-    const dup = a.emails.find((e) => known.emails.has(e.address.toLowerCase()));
-    if (dup) {
-      removed++;
-      log(run, `${a.name}: removed — ${dup.address} already belongs to another saved agent.`, "warn");
-      continue;
-    }
-    for (const e of a.emails) known.emails.add(e.address.toLowerCase());
-    keep.push(a);
-  }
-  run.agents = keep;
-  run.duplicates += removed;
-}
-
-/** Scan the agent's own website: published emails, agent name, home search / lead form. Never guesses. */
-export async function scanAgent(a: PropertyAgent, demo = false): Promise<PropertyAgent> {
-  if (!a.website) return rescore({ ...a, site: { ...a.site, scanned: true, working: null, note: "No website on Google" } });
-  if (demo) return rescore(demoScan(a));
+/** Open the agent's own website and keep the best checked email, with name and phone from the site. */
+async function scanCandidate(c: Candidate, run: PropertyRun): Promise<ScanOutcome> {
+  const found: FoundEmail[] = [];
+  let home: string | undefined;
+  let phone: string | undefined;
+  let name: string | undefined;
   let homeSearch = false;
   try {
-    const r = await scanWebsite(a.website, {
+    const r = await propertyDeps.scanWebsite(c.website, {
       titleRe: AGENT_TITLE_RE,
-      inspect: (html) => {
+      extraPaths: REALTOR_PATHS,
+      inspect: (html, url) => {
+        if (home === undefined) home = html;
         homeSearch ||= HOME_SEARCH_RE.test(html);
+        phone ??= sitePhone(html);
+        name ??= siteName(html);
+        found.push(...pageEmails(html, url));
       },
     });
-    const working = r.state === "done" ? true : r.site.httpStatus && r.site.httpStatus >= 400 ? false : r.state === "blocked" ? null : false;
-    const siteDomain = siteKeyOf(a.website).domain;
-    // On a shared brokerage page (kw.com/jane…) the brokerage's own inboxes (info@kw.com) are not the agent's.
-    const emails: AgentEmail[] = r.emails
-      .filter((e) => !/no-?reply|donotreply|example\.|sentry|wixpress/i.test(e.address))
-      .filter((e) => !(a.sharedSite && siteDomain && emailDomain(e.address) === siteDomain && GENERIC_LOCAL_RE.test(e.address.split("@")[0])))
-      .slice(0, SITE_EMAIL_LIMIT)
-      .map((e) => ({ address: e.address.toLowerCase(), source: "Website" as const, detail: siteDomain, at: Date.now() }));
+    if (r.state === "failed") return { kind: "error", why: r.note ?? "website did not load" };
+    if (r.state === "blocked") return { kind: "no_email", why: r.note ?? "robots.txt disallows scanning" };
+    const finalUrl = r.site.finalUrl ?? c.website;
+    const site = siteKeyOf(finalUrl);
+    const siteDomain = baseDomain(hostOf(finalUrl) ?? "");
     const agents = r.people.filter((p) => AGENT_TITLE_RE.test(p.title));
-    // Only when the site names exactly one agent — a team page never picks one person for you.
     const agentName = agents.length === 1 ? agents[0].name : undefined;
-    return rescore({
-      ...a,
-      agentName: a.agentName ?? agentName,
-      emails: mergeEmails(a.emails, emails),
-      site: {
-        scanned: true,
-        working,
-        homeSearch,
-        leadForm: Boolean(r.site.contactForm),
-        agentsListed: agents.length,
-        pages: r.site.pagesChecked.length,
-        note: r.note,
-      },
-    });
+    // On a shared brokerage page (kw.com/jane) the brokerage's general inboxes are not the agent's.
+    const usable = site.shared ? found.filter((f) => !(f.address.endsWith(`@${siteDomain}`) && /^(info|contact|office|hello|admin)@/.test(f.address))) : found;
+    const choice = await chooseEmail(usable, { siteDomain, agentName, siteName: name }, propertyDeps.mx);
+    if (!choice.chosen) {
+      const why = choice.rejected.length ? `no usable email (${choice.rejected.slice(0, 2).map((x) => `${x.address}: ${x.reason}`).join("; ")})` : r.site.contactForm ? "contact form only" : "no email on the website";
+      return { kind: "no_email", why };
+    }
+    const settings = await getPropertySettings();
+    const title = home?.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "";
+    const brokerage = matchBrokerage(`${name ?? ""} ${title}`, settings.brokerages) ?? brokerageFromDomain(choice.chosen.address.split("@")[1]) ?? brokerageFromDomain(siteDomain);
+    const office = brokerageOffice(name ?? title, brokerage) && !agentName;
+    const base = {
+      placeId: c.placeId,
+      agentName,
+      siteName: name,
+      brokerage,
+      city: c.city,
+      state: run.params.state,
+      term: c.term,
+      email: choice.chosen.address,
+      emailType: choice.chosen.type,
+      emailPage: choice.chosen.page,
+      emailCheck: EMAIL_CHECK_LABEL,
+      phone,
+      website: finalUrl,
+      siteKey: site.key ?? siteDomain,
+      homeSearch,
+      leadForm: Boolean(r.site.contactForm),
+      agentsListed: agents.length,
+      pages: r.site.pagesChecked.length,
+      review: office,
+      reviewReason: office ? `${brokerage} office — review before contacting` : undefined,
+      foundAt: Date.now(),
+      runId: run.id,
+    } satisfies Omit<SavedAgent, "score" | "scoreLines">;
+    const s = scoreSaved(base);
+    return { kind: "email", agent: { ...base, score: s.score, scoreLines: s.lines } };
   } catch (err) {
-    return rescore({ ...a, site: { ...a.site, scanned: true, working: false, note: `Scan failed: ${(err as Error).message}` } });
+    return { kind: "error", why: `scan failed: ${(err as Error).message}` };
   }
 }
 
-function mergeEmails(a: AgentEmail[], b: AgentEmail[]): AgentEmail[] {
-  const seen = new Set(a.map((e) => e.address));
-  return [...a, ...b.filter((e) => !seen.has(e.address) && seen.add(e.address))];
-}
-
-// ─── Find email (Hunter → Snov.io, only on request) ──────────────────────────────────────
-
-export interface FindEmailPlan {
-  possible: boolean;
-  reason?: string;
-  domain?: string;
-  agentName?: string;
-  hunter: { configured: boolean; used: number; limit: number; left: number; cost: string; unavailable?: string };
-  snov: { configured: boolean; used: number; limit: number; left: number; cost: string; unavailable?: string; willRun: boolean };
-}
-
-async function findTarget(placeId: string): Promise<PropertyAgent> {
-  const a = (await listAgents()).find((x) => x.placeId === placeId);
-  if (!a) throw new RunError("Agent not found (Google data is kept 30 days).", 404);
-  return a;
-}
-
-export async function findEmailPlan(placeId: string): Promise<FindEmailPlan> {
-  const a = await findTarget(placeId);
-  const { providerState } = await import("@/lib/enrich/ledger");
-  const [h, s] = await Promise.all([providerState("hunter"), providerState("snov")]);
-  const site = siteKeyOf(a.website);
-  const reason = a.emails.length
-    ? "The website already publishes an email — Hunter and Snov.io are only used when it has none."
-    : !a.website
-      ? "No website — Hunter and Snov.io need the agent's own domain."
-      : site.shared
-        ? `The website is a shared ${site.domain} page — searching that domain would return other agents' emails.`
-        : !a.site.scanned
-          ? "Check the website first."
-          : undefined;
-  return {
-    possible: !reason,
-    reason,
-    domain: site.shared ? undefined : site.domain,
-    agentName: a.agentName,
-    hunter: { configured: h.configured, used: h.used, limit: h.limit, left: h.left, cost: "1 Hunter search", unavailable: h.unavailable?.reason },
-    snov: {
-      configured: s.configured,
-      used: s.used,
-      limit: s.limit,
-      left: s.left,
-      cost: "1 Snov.io credit (only if Hunter finds nothing)",
-      unavailable: s.unavailable?.reason,
-      willRun: Boolean(a.agentName),
-    },
+function finish(run: PropertyRun, reason: "limit" | "requests" | "empty" | "stopped" | "cap" | "error", detail?: string) {
+  run.stage = "done";
+  const c = run.counters;
+  const found = c.newWithEmail;
+  const wanted = run.params.limit;
+  const why: Record<typeof reason, string> = {
+    limit: `Reached ${wanted} new agents with email.`,
+    requests: `Used the ${run.params.maxRequests} Google request${run.params.maxRequests === 1 ? "" : "s"} allowed for this search.`,
+    empty: "No new agents left for these cities and terms.",
+    stopped: "Stopped by you.",
+    cap: detail ?? "A Google limit was reached.",
+    error: detail ?? "Google returned an error.",
   };
+  run.stopReason = why[reason];
+  run.status = reason === "stopped" ? "stopped" : reason === "error" && !found ? "error" : "done";
+  run.summary = [
+    `${c.checked} checked`,
+    `${found} new with email`,
+    `${c.noEmail + c.noWebsite} no email`,
+    `${c.alreadySeen} already seen`,
+    `${c.websiteErrors} website error${c.websiteErrors === 1 ? "" : "s"}`,
+    ...(c.duplicates ? [`${c.duplicates} duplicate${c.duplicates === 1 ? "" : "s"}`] : []),
+    ...(c.doNotContact ? [`${c.doNotContact} Do Not Contact`] : []),
+    `${run.requestsUsed} Google request${run.requestsUsed === 1 ? "" : "s"}`,
+  ].join(" | ");
+  if (found < wanted && reason !== "error") {
+    const where = run.params.cities.join(", ");
+    run.suggestion = found ? `Only ${found} new agent${found === 1 ? "" : "s"} with email found in ${where}.` : `No new agents with email found in ${where}.`;
+  }
+  log(run, `${run.stopReason} ${run.summary}`, run.errors.length ? "warn" : "info");
 }
 
-export async function findEmail(placeId: string, confirmed: boolean): Promise<{ agent: PropertyAgent; message: string; creditsUsed: { hunter: number; snov: number } }> {
-  if (!confirmed) throw new RunError("Confirm the credit cost first.", 400);
-  const plan = await findEmailPlan(placeId);
-  if (!plan.possible || !plan.domain) throw new RunError(plan.reason ?? "Not possible for this agent.", 400);
-  const a = await findTarget(placeId);
-  const domain = plan.domain;
-  const used = { hunter: 0, snov: 0 };
-  const tried: NonNullable<PropertyAgent["providerTried"]> = { ...(a.providerTried ?? {}) };
-  let found: AgentEmail[] = [];
-
-  if (providerConfigured("hunter") && !(await isUnavailable("hunter"))) {
-    if (await reserveCredits("hunter", 1)) {
-      try {
-        const r = await hunterDomainSearch(domain, "", "");
-        used.hunter = 1;
-        // Only emails Hunter found published on this domain (never its pattern guesses).
-        found = r.people
-          .filter((p) => emailDomain(p.email) === domain && !/invalid/i.test(p.status ?? ""))
-          .slice(0, 3)
-          .map((p) => ({ address: p.email, source: "Hunter" as const, detail: p.status ?? undefined, at: Date.now() }));
-        tried.hunter = found.length ? `${found.length} found` : "nothing found";
-      } catch (e) {
-        await refundCredits("hunter", 1);
-        if (e instanceof ProviderError && e.fatal) await markUnavailable("hunter", e.message);
-        tried.hunter = `failed: ${(e as Error).message.slice(0, 120)}`;
-      }
-    } else tried.hunter = "monthly limit reached";
-  } else tried.hunter = providerConfigured("hunter") ? "unavailable this month" : "not connected";
-
-  if (!found.length && a.agentName && providerConfigured("snov") && !(await isUnavailable("snov"))) {
-    const n = splitName(a.agentName);
-    if (n?.last && (await reserveCredits("snov", 1))) {
-      try {
-        const r = await snovEmailFinder(domain, { first: n.first, last: n.last });
-        used.snov = 1;
-        if (r && r !== "pending" && /^valid|verified/i.test(r.status ?? "") && emailDomain(r.email) === domain) {
-          found = [{ address: r.email, source: "Snov.io", detail: r.status, at: Date.now() }];
-          tried.snov = "verified email found";
-        } else tried.snov = r === "pending" ? "still processing — try again later" : "no verified email";
-      } catch (e) {
-        await refundCredits("snov", 1);
-        if (e instanceof ProviderError && e.fatal) await markUnavailable("snov", e.message);
-        tried.snov = `failed: ${(e as Error).message.slice(0, 120)}`;
-      }
-    } else tried.snov = n?.last ? "monthly limit reached" : "needs a first and last name";
-  } else if (!found.length) tried.snov = !a.agentName ? "skipped — no agent name on the website" : providerConfigured("snov") ? "unavailable this month" : "not connected";
-
-  const next = await updateAgent(a.runId, placeId, (x) => rescore({ ...x, emails: mergeEmails(x.emails, found), providerTried: tried }));
-  if (!next) throw new RunError("Agent not found.", 404);
-  return {
-    agent: next,
-    creditsUsed: used,
-    message: found.length ? `Found ${found.map((e) => `${e.address} (${e.source})`).join(", ")}.` : `No email found. Hunter: ${tried.hunter}. Snov.io: ${tried.snov ?? "not tried"}.`,
-  };
+/** Cities from Settings not in this search — the summary suggests the first one. */
+export async function suggestCity(run: PropertyRun): Promise<string | undefined> {
+  const s = await getPropertySettings();
+  return s.cities.find((c) => !run.params.cities.includes(c));
 }
 
-/** Re-check one agent's website (no Google request). */
-export async function rescanAgent(placeId: string): Promise<PropertyAgent> {
-  const a = await findTarget(placeId);
-  const scanned = await scanAgent({ ...a, emails: a.emails.filter((e) => e.source !== "Website") }, Boolean(a.demo));
-  const next = await updateAgent(a.runId, placeId, () => scanned);
-  if (!next) throw new RunError("Agent not found.", 404);
-  return next;
+// ─── Demo (no Google key) ───────────────────────────────────────────────────────────────
+
+const DEMO = [
+  { slug: "saguaro-home-advisors", email: "maria@saguarohomeadvisors.example" },
+  { slug: "desert-bloom-realty", email: null },
+  { slug: "camelback-key-team", email: "team@camelbackkeyteam.example" },
+  { slug: "sonoran-nest-realtor", email: "info@sonorannest.example" },
+  { slug: "no-website", email: null, noSite: true },
+  { slug: "mesa-hearth-homes", email: "dan@mesahearthhomes.example" },
+  { slug: "broken-site-realty", email: null, error: true },
+];
+
+function demoSearch(step: SearchStep): { places: GooglePlace[]; token?: string } {
+  if (step.area || step.page > 1) return { places: [] };
+  const city = step.city.toLowerCase().replace(/[^a-z]+/g, "-");
+  const places = DEMO.map((d) => ({
+    id: `demo-${d.slug}-${city}`,
+    websiteUri: d.noSite ? undefined : `https://www.${d.slug}-${city}.example/`,
+    businessStatus: "OPERATIONAL",
+  }));
+  return { places };
 }
 
-// ─── Demo data (no Google key) ───────────────────────────────────────────────────────────
-
-const DEMO_NAMES = ["Saguaro Home Advisors (demo)", "Desert Bloom Realty (demo)", "Camelback Key Team (demo)", "Sonoran Nest Realtor (demo)", "Keller Williams Realty Demo Office", "Mesa Hearth Homes (demo)"];
-
-function demoPlaces(q: { city: string; term: string }, qi: number, pageSize: number): GooglePlace[] {
-  return DEMO_NAMES.slice(0, Math.min(pageSize, 3)).map((n, i) => {
-    const k = (qi * 3 + i) % DEMO_NAMES.length;
-    const slug = DEMO_NAMES[k].toLowerCase().replace(/\(demo\)/, "").replace(/[^a-z]+/g, "");
-    return {
-      id: `demo-${slug}-${q.city.toLowerCase()}`,
-      displayName: { text: DEMO_NAMES[k].replace("Demo Office", `${q.city} (demo)`) },
-      formattedAddress: `${100 + k} Demo St, ${q.city}, AZ 85000, USA`,
-      nationalPhoneNumber: k % 3 === 2 ? undefined : `(480) 555-01${String(10 + k)}`,
-      websiteUri: k === 3 ? undefined : `https://www.${slug}-${q.city.toLowerCase().replace(/[^a-z]+/g, "")}.example/`,
-      googleMapsUri: undefined,
-      businessStatus: "OPERATIONAL",
-    };
-  });
+async function demoScan(c: Candidate, run: PropertyRun): Promise<ScanOutcome> {
+  const d = DEMO.find((x) => c.placeId.includes(x.slug));
+  if (!d || d.error) return { kind: "error", why: "HTTP 500 (demo)" };
+  if (!d.email) return { kind: "no_email", why: "contact form only (demo)" };
+  const city = c.city.toLowerCase().replace(/[^a-z]+/g, "-");
+  const email = d.email.replace(".example", `-${city}.example`);
+  const siteName = d.slug.replace(/-/g, " ").replace(/\b\w/g, (m) => m.toUpperCase()) + " (demo)";
+  const base = {
+    placeId: c.placeId,
+    agentName: d.slug === "saguaro-home-advisors" ? "Maria Lopez" : undefined,
+    siteName,
+    brokerage: undefined,
+    city: c.city,
+    state: run.params.state,
+    term: c.term,
+    email,
+    emailType: (email.startsWith("info@") ? "Office" : email.startsWith("team@") ? "Team" : "Personal") as SavedAgent["emailType"],
+    emailPage: `${c.website}contact`,
+    emailCheck: EMAIL_CHECK_LABEL,
+    phone: "(480) 555-0100",
+    website: c.website,
+    siteKey: hostOf(c.website) ?? c.website,
+    homeSearch: true,
+    leadForm: true,
+    agentsListed: 1,
+    pages: 3,
+    review: false,
+    foundAt: Date.now(),
+    runId: run.id,
+    demo: true,
+  } satisfies Omit<SavedAgent, "score" | "scoreLines">;
+  const s = scoreSaved(base);
+  return { kind: "email", agent: { ...base, score: s.score, scoreLines: s.lines } };
 }
-
-function demoScan(a: PropertyAgent): PropertyAgent {
-  const d = siteKeyOf(a.website).domain ?? "demo.example";
-  const hasEmail = !/key/i.test(a.name);
-  return {
-    ...a,
-    emails: hasEmail ? [{ address: `hello@${d}`, source: "Website", detail: d, at: Date.now() }] : [],
-    site: { scanned: true, working: true, homeSearch: /nest|bloom/i.test(a.name), leadForm: true, agentsListed: /team/i.test(a.name) ? 4 : 1, pages: 4, note: "demo" },
-  };
-}
-

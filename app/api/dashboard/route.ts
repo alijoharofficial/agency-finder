@@ -110,13 +110,11 @@ async function propertyStats(runs: Awaited<ReturnType<typeof listPropertyRuns>> 
   const empty = { saved: 0, withEmail: 0, ready: 0, runs: runs?.length ?? 0, lastRunAt: runs?.[0]?.createdAt ?? null };
   if (!runs?.length) return empty;
   const r = await safe("Property agents", errors, async () => {
-    const { listAgents, getUserFields, userFieldsFor } = await import("@/lib/property/store");
-    const [agents, user] = await Promise.all([listAgents(), getUserFields()]);
-    return {
-      saved: agents.length,
-      withEmail: agents.filter((a) => a.emails.length).length,
-      ready: agents.filter((a) => userFieldsFor(user, a.placeId).status === "Ready").length,
-    };
+    const { getAgentRows } = await import("@/lib/property/rows");
+    const { buildDncIndex } = await import("@/lib/dnc");
+    // Every saved agent has a checked email (agents without one are never saved or shown).
+    const rows = await getAgentRows(buildDncIndex([]));
+    return { saved: rows.length, withEmail: rows.length, ready: rows.filter((a) => a.status === "Ready").length };
   });
   return { ...empty, ...(r ?? {}) };
 }

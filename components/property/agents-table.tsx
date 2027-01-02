@@ -1,45 +1,56 @@
 "use client";
-import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, Download, ExternalLink, Loader2, MailSearch, RefreshCw, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, Download, ExternalLink, Search } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch, useApi } from "@/lib/client";
-import { AZ_LICENCE_LOOKUP, PROPERTY_STATUSES, type PropertyAgentRow, type PropertyStatus } from "@/lib/property/types";
+import { AZ_LICENCE_LOOKUP, PROPERTY_STATUSES, type EmailType, type PropertyAgentRow, type PropertyStatus } from "@/lib/property/types";
 import { cn } from "@/lib/utils";
 
 type SortKey = "score" | "name" | "city" | "status" | "foundAt";
 type Patch = Partial<Pick<PropertyAgentRow, "status" | "licenceChecked" | "listingSeen" | "notes">>;
+type Tab = "run" | "all";
 
-interface FindPlan {
-  possible: boolean;
-  reason?: string;
-  domain?: string;
-  agentName?: string;
-  hunter: { configured: boolean; used: number; limit: number; left: number; cost: string; unavailable?: string };
-  snov: { configured: boolean; used: number; limit: number; left: number; cost: string; unavailable?: string; willRun: boolean };
-}
+const agentLabel = (a: PropertyAgentRow) => a.agentName ?? a.siteName ?? "";
+const short = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+const pagePath = (url: string) => {
+  try {
+    const u = new URL(url);
+    return u.pathname === "/" ? "home page" : u.pathname.replace(/\/$/, "");
+  } catch {
+    return url;
+  }
+};
 
-
-export function AgentsTable({ version }: { version: number }) {
-  const { data, error, reload, setData } = useApi<{ agents: PropertyAgentRow[] }>("/api/property-agents/agents");
+/** Agents with a checked email: "New this run" (one search) or "All saved agents". Rows without an email are never shown. */
+export function AgentsTable({ version, runId, running }: { version: number; runId?: string; running?: boolean }) {
+  const [tab, setTab] = useState<Tab>(runId ? "run" : "all");
+  const url = tab === "run" && runId ? `/api/property-agents/agents?runId=${encodeURIComponent(runId)}` : "/api/property-agents/agents";
+  const { data, error, reload, setData } = useApi<{ agents: PropertyAgentRow[] }>(url);
   const [q, setQ] = useState("");
   const [city, setCity] = useState("");
   const [minScore, setMinScore] = useState(0);
-  const [hasEmail, setHasEmail] = useState<"" | "yes" | "no">("");
+  const [type, setType] = useState<"" | EmailType>("");
   const [status, setStatus] = useState<"" | PropertyStatus>("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "score", dir: -1 });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const [bulk, setBulk] = useState<PropertyStatus>("Reviewed");
-  const [dnc, setDnc] = useState<{ ready: number; all: number } | null>(null);
+  const [dnc, setDnc] = useState<number | null>(null);
+
+  // A new search switches to its own tab.
+  useEffect(() => {
+    if (!runId) return;
+    const t = setTimeout(() => setTab("run"));
+    return () => clearTimeout(t);
+  }, [runId]);
 
   useEffect(() => {
     if (version > 0) reload();
@@ -48,16 +59,14 @@ export function AgentsTable({ version }: { version: number }) {
   const agents = useMemo(() => data?.agents ?? [], [data]);
   useEffect(() => {
     let live = true;
-    Promise.all([
-      apiFetch<{ removed: number }>("/api/dnc/preview?tool=property&scope=ready"),
-      apiFetch<{ removed: number }>("/api/dnc/preview?tool=property&scope=all"),
-    ])
-      .then(([r, a]) => live && setDnc({ ready: r.removed, all: a.removed }))
+    const qs = tab === "run" && runId ? `&runId=${encodeURIComponent(runId)}` : "";
+    apiFetch<{ removed: number }>(`/api/dnc/preview?tool=property&scope=all${qs}`)
+      .then((r) => live && setDnc(r.removed))
       .catch(() => live && setDnc(null));
     return () => {
       live = false;
     };
-  }, [agents]);
+  }, [agents, tab, runId]);
 
   const cities = useMemo(() => [...new Set(agents.map((a) => a.city))].sort(), [agents]);
   const rows = useMemo(() => {
@@ -66,14 +75,14 @@ export function AgentsTable({ version }: { version: number }) {
       (a) =>
         (!city || a.city === city) &&
         a.score >= minScore &&
-        (!hasEmail || (hasEmail === "yes" ? Boolean(a.email) : !a.email)) &&
+        (!type || a.emailType === type) &&
         (!status || a.status === status) &&
-        (!needle || [a.name, a.agentName, a.brokerage, a.email, a.website, a.notes, a.city].some((v) => v?.toLowerCase().includes(needle))),
+        (!needle || [a.agentName, a.siteName, a.brokerage, a.email, a.website, a.notes, a.city].some((v) => v?.toLowerCase().includes(needle))),
     );
     const val = (a: PropertyAgentRow): string | number =>
-      sort.key === "score" ? a.score : sort.key === "name" ? (a.agentName ?? a.name).toLowerCase() : sort.key === "city" ? a.city : sort.key === "status" ? PROPERTY_STATUSES.indexOf(a.status) : a.foundAt;
+      sort.key === "score" ? a.score : sort.key === "name" ? agentLabel(a).toLowerCase() : sort.key === "city" ? a.city : sort.key === "status" ? PROPERTY_STATUSES.indexOf(a.status) : a.foundAt;
     return [...list].sort((x, y) => (val(x) > val(y) ? 1 : val(x) < val(y) ? -1 : 0) * sort.dir);
-  }, [agents, q, city, minScore, hasEmail, status, sort]);
+  }, [agents, q, city, minScore, type, status, sort]);
 
   async function patch(ids: string[], p: Patch) {
     const prev = data;
@@ -96,11 +105,6 @@ export function AgentsTable({ version }: { version: number }) {
     }
   }
 
-  const replaceAgent = (a: Partial<PropertyAgentRow> & { placeId: string }) => {
-    setData((d) => (d ? { agents: d.agents.map((x) => (x.placeId === a.placeId ? { ...x, ...a } : x)) } : d));
-    reload();
-  };
-
   const allShown = rows.length > 0 && rows.every((r) => selected.has(r.placeId));
   const sortBtn = (key: SortKey, label: string) => (
     <button
@@ -114,37 +118,57 @@ export function AgentsTable({ version }: { version: number }) {
     </button>
   );
 
-  const readyCount = agents.filter((a) => a.status === "Ready").length;
+  const exportHref = tab === "run" && runId ? `/api/property-agents/export?scope=run&runId=${encodeURIComponent(runId)}` : "/api/property-agents/export?scope=all";
 
   return (
     <Card className="mt-4">
       <CardHeader className="flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <CardTitle>Agents ({agents.length})</CardTitle>
-          <CardDescription>
-            Click a row for score reasons, email sources and notes. Licence checked and Listing seen are yours to tick —{" "}
-            <a href={AZ_LICENCE_LOOKUP} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">
-              check the licence on AZRE
-            </a>
-            .
-          </CardDescription>
+        <div className="space-y-3">
+          <div role="tablist" aria-label="Which agents" className="inline-flex rounded-xl border bg-muted/40 p-1 text-sm">
+            {(
+              [
+                ["run", "New this run"],
+                ["all", "All saved agents"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                role="tab"
+                type="button"
+                aria-selected={tab === k}
+                disabled={k === "run" && !runId}
+                onClick={() => {
+                  setTab(k);
+                  setSelected(new Set());
+                  setOpen(null);
+                }}
+                className={cn("rounded-lg px-3 py-1.5 font-medium transition-colors disabled:opacity-50", tab === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground")}
+              >
+                {label}
+                {tab === k && data ? ` (${agents.length})` : ""}
+              </button>
+            ))}
+          </div>
+          <div>
+            <CardTitle className="sr-only">{tab === "run" ? "New this run" : "All saved agents"}</CardTitle>
+            <CardDescription>
+              Every agent here has an email published on their own website ({"format and domain checked"}). Licence checked and Listing seen are yours to tick —{" "}
+              <a href={AZ_LICENCE_LOOKUP} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">
+                check the licence on AZRE
+              </a>
+              .
+            </CardDescription>
+          </div>
         </div>
         <div className="flex flex-col items-start gap-1 sm:items-end">
-          <div className="flex flex-wrap gap-2">
-            <Button asChild variant="accent" size="sm">
-              <a href="/api/property-agents/export?scope=ready" download onClick={(e) => !readyCount && (e.preventDefault(), toast.error('No agents are "Ready" yet — set a status first.'))}>
-                <Download /> Export Ready ({readyCount})
-              </a>
-            </Button>
-            <Button asChild variant="outline" size="sm">
-              <a href="/api/property-agents/export?scope=all" download>
-                <Download /> Export all
-              </a>
-            </Button>
-          </div>
-          {dnc && (dnc.ready > 0 || dnc.all > 0) && (
+          <Button asChild variant="accent" size="sm">
+            <a href={exportHref} download onClick={(e) => !agents.length && (e.preventDefault(), toast.error("No agents with email to export here yet."))}>
+              <Download /> Export {tab === "run" ? "new this run" : "all saved"} ({Math.max(0, agents.length - (dnc ?? 0))})
+            </a>
+          </Button>
+          {dnc !== null && dnc > 0 && (
             <p className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Ban className="size-3" /> Do Not Contact removes {dnc.ready} from Ready · {dnc.all} from all
+              <Ban className="size-3" /> Do Not Contact removes {dnc} from this export
             </p>
           )}
         </div>
@@ -169,10 +193,11 @@ export function AgentsTable({ version }: { version: number }) {
             ))}
           </Select>
           <div className="grid grid-cols-2 gap-3 sm:col-span-2">
-            <Select value={hasEmail} onChange={(e) => setHasEmail(e.target.value as "" | "yes" | "no")} aria-label="Has email">
-              <option value="">Email: any</option>
-              <option value="yes">Has email</option>
-              <option value="no">No email</option>
+            <Select value={type} onChange={(e) => setType(e.target.value as "" | EmailType)} aria-label="Email type">
+              <option value="">Any email type</option>
+              <option>Personal</option>
+              <option>Team</option>
+              <option>Office</option>
             </Select>
             <Select value={status} onChange={(e) => setStatus(e.target.value as "" | PropertyStatus)} aria-label="Filter by status">
               <option value="">All statuses</option>
@@ -205,10 +230,12 @@ export function AgentsTable({ version }: { version: number }) {
         ) : !data ? (
           <Skeleton className="h-64 rounded-xl" />
         ) : agents.length === 0 ? (
-          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No agents saved yet — run a search above.</p>
+          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+            {tab === "run" ? (running ? "Checking websites — agents with a usable email appear here as they are found." : "This search found no new agents with email.") : "No agents with email saved yet — run a search above."}
+          </p>
         ) : (
           <div className="-mx-6 overflow-x-auto px-6 pb-2" tabIndex={0} aria-label="Agents table (scrolls sideways)">
-            <table className="w-full min-w-[1240px] text-sm">
+            <table className="w-full min-w-[1320px] text-sm">
               <thead>
                 <tr className="border-b text-left text-xs text-muted-foreground">
                   <th className="w-8 py-2">
@@ -222,12 +249,13 @@ export function AgentsTable({ version }: { version: number }) {
                   <th className="py-2 pr-3">Brokerage</th>
                   <th className="py-2 pr-3">{sortBtn("city", "City")}</th>
                   <th className="py-2 pr-3">Email</th>
-                  <th className="py-2 pr-3">Source</th>
+                  <th className="py-2 pr-3">Email type</th>
+                  <th className="py-2 pr-3">Email source page</th>
                   <th className="py-2 pr-3">Office phone</th>
                   <th className="py-2 pr-3">Website</th>
                   <th className="py-2 pr-3">{sortBtn("score", "Score")}</th>
-                  <th className="py-2 pr-3">Licence</th>
-                  <th className="py-2 pr-3">Listing</th>
+                  <th className="py-2 pr-3">Licence checked</th>
+                  <th className="py-2 pr-3">Listing seen</th>
                   <th className="py-2 pr-3">{sortBtn("status", "Status")}</th>
                   <th className="py-2">Notes</th>
                 </tr>
@@ -235,12 +263,13 @@ export function AgentsTable({ version }: { version: number }) {
               <tbody>
                 {rows.map((a) => {
                   const isOpen = open === a.placeId;
+                  const label = agentLabel(a);
                   return (
                     <Fragment key={a.placeId}>
                       <tr className={cn("border-b align-top transition-colors hover:bg-muted/30", isOpen && "bg-muted/30", a.doNotContact && "opacity-60")}>
                         <td className="py-2.5">
                           <Checkbox
-                            aria-label={`Select ${a.agentName ?? a.name}`}
+                            aria-label={`Select ${label || a.email}`}
                             checked={selected.has(a.placeId)}
                             onCheckedChange={(v) => {
                               const next = new Set(selected);
@@ -254,41 +283,53 @@ export function AgentsTable({ version }: { version: number }) {
                           <button type="button" className="flex items-start gap-1 text-left font-medium hover:text-link" onClick={() => setOpen(isOpen ? null : a.placeId)} aria-expanded={isOpen}>
                             {isOpen ? <ChevronDown className="mt-0.5 size-4 shrink-0" /> : <ChevronRight className="mt-0.5 size-4 shrink-0" />}
                             <span>
-                              {a.agentName ?? a.name}
-                              {a.agentName && <span className="block text-xs font-normal text-muted-foreground">{a.name}</span>}
+                              {label || <span className="font-normal text-muted-foreground">No name on the website</span>}
+                              {a.agentName && a.siteName && a.siteName !== a.agentName && <span className="block text-xs font-normal text-muted-foreground">{a.siteName}</span>}
                             </span>
                           </button>
                           <div className="ml-5 mt-1 flex flex-wrap gap-1">
                             {a.review && <Badge variant="warning">Review</Badge>}
                             {a.doNotContact && <Badge variant="danger">Do not contact</Badge>}
                             {a.demo && <Badge variant="outline">Demo</Badge>}
+                            {a.legacy && <Badge variant="outline">Earlier search</Badge>}
                           </div>
                         </td>
                         <td className="py-2.5 pr-3 text-muted-foreground">{a.brokerage ?? ""}</td>
                         <td className="py-2.5 pr-3">{a.city}</td>
-                        <td className="max-w-52 break-all py-2.5 pr-3">{a.email ? <a href={`mailto:${a.email}`} className="text-link hover:underline">{a.email}</a> : ""}</td>
-                        <td className="py-2.5 pr-3 text-muted-foreground">{a.emailSource ?? ""}</td>
-                        <td className="whitespace-nowrap py-2.5 pr-3">{a.phone ?? ""}</td>
-                        <td className="max-w-44 truncate py-2.5 pr-3">
-                          {a.website ? (
-                            <a href={a.website} target="_blank" rel="noreferrer" className="text-link hover:underline">
-                              {a.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                        <td className="max-w-52 break-all py-2.5 pr-3">
+                          <a href={`mailto:${a.email}`} className="text-link hover:underline">
+                            {a.email}
+                          </a>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <Badge variant={a.emailType === "Personal" ? "success" : a.emailType === "Team" ? "accent" : "outline"}>{a.emailType}</Badge>
+                        </td>
+                        <td className="max-w-40 truncate py-2.5 pr-3">
+                          {/^https?:\/\//.test(a.emailPage) ? (
+                            <a href={a.emailPage} target="_blank" rel="noreferrer" className="text-link hover:underline" title={a.emailPage}>
+                              {pagePath(a.emailPage)}
                             </a>
                           ) : (
-                            ""
+                            <span className="text-muted-foreground">{a.emailPage}</span>
                           )}
+                        </td>
+                        <td className="whitespace-nowrap py-2.5 pr-3">{a.phone ?? ""}</td>
+                        <td className="max-w-44 truncate py-2.5 pr-3">
+                          <a href={a.website} target="_blank" rel="noreferrer" className="text-link hover:underline" title={a.website}>
+                            {short(a.website)}
+                          </a>
                         </td>
                         <td className="py-2.5 pr-3">
                           <ScorePill score={a.score} />
                         </td>
                         <td className="py-2.5 pr-3">
-                          <Checkbox aria-label={`Licence checked for ${a.agentName ?? a.name}`} checked={a.licenceChecked} onCheckedChange={(v) => patch([a.placeId], { licenceChecked: v === true })} />
+                          <Checkbox aria-label={`Licence checked for ${label || a.email}`} checked={a.licenceChecked} onCheckedChange={(v) => patch([a.placeId], { licenceChecked: v === true })} />
                         </td>
                         <td className="py-2.5 pr-3">
-                          <Checkbox aria-label={`Listing seen for ${a.agentName ?? a.name}`} checked={a.listingSeen} onCheckedChange={(v) => patch([a.placeId], { listingSeen: v === true })} />
+                          <Checkbox aria-label={`Listing seen for ${label || a.email}`} checked={a.listingSeen} onCheckedChange={(v) => patch([a.placeId], { listingSeen: v === true })} />
                         </td>
                         <td className="py-2.5 pr-3">
-                          <Select value={a.status} onChange={(e) => patch([a.placeId], { status: e.target.value as PropertyStatus })} aria-label={`Status for ${a.agentName ?? a.name}`} className="w-36 min-w-36">
+                          <Select value={a.status} onChange={(e) => patch([a.placeId], { status: e.target.value as PropertyStatus })} aria-label={`Status for ${label || a.email}`} className="w-36 min-w-36">
                             {PROPERTY_STATUSES.map((s) => (
                               <option key={s}>{s}</option>
                             ))}
@@ -300,8 +341,8 @@ export function AgentsTable({ version }: { version: number }) {
                       </tr>
                       {isOpen && (
                         <tr className="border-b bg-muted/20">
-                          <td colSpan={13} className="p-4">
-                            <AgentDetail a={a} onPatch={(p) => patch([a.placeId], p)} onChanged={replaceAgent} />
+                          <td colSpan={14} className="p-4">
+                            <AgentDetail a={a} onPatch={(p) => patch([a.placeId], p)} />
                           </td>
                         </tr>
                       )}
@@ -326,47 +367,8 @@ function ScorePill({ score }: { score: number }) {
   );
 }
 
-function AgentDetail({ a, onPatch, onChanged }: { a: PropertyAgentRow; onPatch: (p: Patch) => Promise<boolean>; onChanged: (a: PropertyAgentRow) => void }) {
+function AgentDetail({ a, onPatch }: { a: PropertyAgentRow; onPatch: (p: Patch) => Promise<boolean> }) {
   const [notes, setNotes] = useState(a.notes);
-  const [plan, setPlan] = useState<FindPlan | null>(null);
-  const [finding, setFinding] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const id = encodeURIComponent(a.placeId);
-
-  async function openFind() {
-    try {
-      const { plan } = await apiFetch<{ plan: FindPlan }>(`/api/property-agents/agents/${id}/find-email`);
-      setPlan(plan);
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  }
-  async function find() {
-    setFinding(true);
-    try {
-      const r = await apiFetch<{ agent: PropertyAgentRow; message: string }>(`/api/property-agents/agents/${id}/find-email`, { method: "POST", body: JSON.stringify({ confirmed: true }) });
-      toast.success(r.message);
-      setPlan(null);
-      onChanged(r.agent);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setFinding(false);
-    }
-  }
-  async function rescan() {
-    setScanning(true);
-    try {
-      const r = await apiFetch<{ agent: PropertyAgentRow }>(`/api/property-agents/agents/${id}/rescan`, { method: "POST" });
-      toast.success("Website checked again");
-      onChanged(r.agent);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setScanning(false);
-    }
-  }
-
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <div>
@@ -386,62 +388,44 @@ function AgentDetail({ a, onPatch, onChanged }: { a: PropertyAgentRow; onPatch: 
         {a.review && <p className="mt-2 rounded-lg border border-warning/30 bg-warning/8 p-2 text-xs">Review: {a.reviewReason}</p>}
       </div>
       <div className="space-y-3">
-        <div>
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Emails ({a.emails.length})</h4>
-          {a.emails.length ? (
-            <ul className="space-y-1 text-sm">
-              {a.emails.map((e) => (
-                <li key={e.address} className="flex flex-wrap items-center gap-2">
-                  <span className="break-all">{e.address}</span>
-                  <Badge variant={e.source === "Website" ? "success" : "violet"}>{e.source}</Badge>
-                  {e.detail && e.source !== "Website" && <span className="text-xs text-muted-foreground">{e.detail}</span>}
-                </li>
-              ))}
-            </ul>
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Email</h4>
+        <p className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="break-all">{a.email}</span>
+          <Badge variant="outline">{a.emailType}</Badge>
+          <Badge variant="success">{a.emailCheck}</Badge>
+        </p>
+        <p className="text-xs text-muted-foreground">
+          Published on{" "}
+          {/^https?:\/\//.test(a.emailPage) ? (
+            <a href={a.emailPage} target="_blank" rel="noreferrer" className="text-link hover:underline">
+              {short(a.emailPage)}
+            </a>
           ) : (
-            <p className="text-sm text-muted-foreground">None published on the website. Nothing is guessed.</p>
+            a.emailPage
           )}
-          {a.providerTried && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              Hunter: {a.providerTried.hunter ?? "not tried"} · Snov.io: {a.providerTried.snov ?? "not tried"}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {!a.emails.length && (
-            <Button size="sm" variant="outline" onClick={openFind}>
-              <MailSearch /> Find email
-            </Button>
-          )}
-          {a.website && (
-            <Button size="sm" variant="ghost" onClick={rescan} disabled={scanning}>
-              {scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />} Check website again
-            </Button>
-          )}
-          {a.mapsUrl && (
-            <Button asChild size="sm" variant="ghost">
-              <a href={a.mapsUrl} target="_blank" rel="noreferrer">
-                <ExternalLink /> Google Maps
-              </a>
-            </Button>
-          )}
-        </div>
+          . “Format and domain checked” means the address is well formed and its domain receives mail — not that the mailbox exists.
+        </p>
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <dt>Name on the website</dt>
+          <dd>{a.agentName ?? "—"}</dd>
+          <dt>Site name</dt>
+          <dd>{a.siteName ?? "—"}</dd>
           <dt>Home search / IDX</dt>
-          <dd>{a.site.scanned ? (a.site.homeSearch ? "Yes" : "No") : "Not checked"}</dd>
+          <dd>{a.homeSearch ? "Yes" : "No"}</dd>
           <dt>Lead form</dt>
-          <dd>{a.site.scanned ? (a.site.leadForm ? "Yes" : "No") : "Not checked"}</dd>
+          <dd>{a.leadForm ? "Yes" : "No"}</dd>
           <dt>Agents listed</dt>
-          <dd>{a.site.agentsListed}</dd>
-          <dt>Address</dt>
-          <dd>{a.address ?? ""}</dd>
-          {a.site.note && (
-            <>
-              <dt>Website note</dt>
-              <dd>{a.site.note}</dd>
-            </>
-          )}
+          <dd>{a.agentsListed}</dd>
+          <dt>Found with</dt>
+          <dd>
+            “{a.term}” in {a.city}
+          </dd>
         </dl>
+        <Button asChild size="sm" variant="ghost">
+          <a href={a.website} target="_blank" rel="noreferrer">
+            <ExternalLink /> Open website to check the listing
+          </a>
+        </Button>
       </div>
       <div className="space-y-2">
         <Label htmlFor={`notes-${a.placeId}`}>Notes</Label>
@@ -457,46 +441,6 @@ function AgentDetail({ a, onPatch, onChanged }: { a: PropertyAgentRow; onPatch: 
           Save notes
         </Button>
       </div>
-
-      <Dialog open={plan !== null} onOpenChange={(o) => !o && setPlan(null)}>
-        <DialogContent title="Find email with Hunter, then Snov.io" description={a.agentName ?? a.name}>
-          {plan && (
-            <div className="space-y-3 text-sm">
-              {!plan.possible ? (
-                <p className="rounded-xl border border-warning/30 bg-warning/8 p-3">{plan.reason}</p>
-              ) : (
-                <>
-                  <p>
-                    Domain: <strong>{plan.domain}</strong>. Only emails found on this domain are kept — never a guessed pattern.
-                  </p>
-                  <CreditRow name="Hunter" p={plan.hunter} runs />
-                  <CreditRow name="Snov.io" p={plan.snov} runs={plan.snov.willRun} skipNote={plan.snov.willRun ? undefined : "Skipped — no agent name was published on the website."} />
-                </>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <DialogClose asChild>
-                  <Button variant="outline">Cancel</Button>
-                </DialogClose>
-                <Button variant="accent" onClick={find} disabled={!plan.possible || finding || (!plan.hunter.configured && !plan.snov.configured)}>
-                  {finding && <Loader2 className="animate-spin" />} Use credits and search
-                </Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
-function CreditRow({ name, p, runs, skipNote }: { name: string; p: FindPlan["hunter"]; runs: boolean; skipNote?: string }) {
-  return (
-    <div className="rounded-xl border bg-muted/30 p-3">
-      <p className="font-medium">
-        {name}: {p.configured ? `${p.used} of ${p.limit} used this month (${p.left} left)` : "not connected"}
-      </p>
-      <p className="text-xs text-muted-foreground">{!p.configured ? "Add its key in Vercel to use it." : p.unavailable ? `Unavailable: ${p.unavailable}` : skipNote ?? `Costs ${p.cost}.`}</p>
-      {!runs && p.configured && !skipNote && <p className="text-xs text-muted-foreground">Will not run.</p>}
     </div>
   );
 }

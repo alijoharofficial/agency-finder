@@ -1,33 +1,25 @@
 import "server-only";
 import ExcelJS from "exceljs";
-import { bestEmail } from "./score";
 import { AZ_LICENCE_LOOKUP, PROPERTY_COLUMNS, PROPERTY_TIMEZONE, type PropertyAgentRow } from "./types";
 
 export type PropertyExportRow = Record<(typeof PROPERTY_COLUMNS)[number], string | number>;
 
-/** One export row. Email 1–3 and Reply are left blank for your outreach tracking. */
+/** One export row (every exported row has an email). */
 export function toExportRow(a: PropertyAgentRow): PropertyExportRow {
-  const best = bestEmail(a.emails);
   return {
-    Agent: a.agentName ?? a.name,
+    Agent: a.agentName ?? a.siteName ?? "",
     Brokerage: a.brokerage ?? "",
     City: a.city,
-    State: a.state,
-    Email: best?.address ?? "",
-    "Email source": best?.source ?? "",
+    Email: a.email,
+    "Email type": a.emailType,
+    "Email source page": a.emailPage,
     "Office phone": a.phone ?? "",
-    Website: a.website ?? "",
+    Website: a.website,
     Score: a.score,
     "Licence checked": a.licenceChecked ? "Yes" : "No",
     "Listing seen": a.listingSeen ? "Yes" : "No",
     Status: a.status,
-    "Email 1": "",
-    "Email 2": "",
-    "Email 3": "",
-    Reply: "",
-    "Do not contact": a.doNotContact ? "Yes" : "No",
     Notes: a.notes,
-    Timezone: PROPERTY_TIMEZONE,
   };
 }
 
@@ -37,7 +29,7 @@ export async function buildPropertyXlsx(rows: PropertyAgentRow[], info: { scope:
   wb.created = info.generatedAt;
 
   const ws = wb.addWorksheet("Agents", { views: [{ state: "frozen", ySplit: 1 }] });
-  ws.columns = PROPERTY_COLUMNS.map((h) => ({ header: h, key: h, width: h === "Notes" ? 40 : h === "Website" || h === "Email" ? 32 : h === "Agent" || h === "Brokerage" ? 26 : 14 }));
+  ws.columns = PROPERTY_COLUMNS.map((h) => ({ header: h, key: h, width: h === "Notes" ? 40 : h === "Website" || h === "Email" || h === "Email source page" ? 32 : h === "Agent" || h === "Brokerage" ? 26 : 14 }));
   for (const r of rows) ws.addRow(toExportRow(r));
   const header = ws.getRow(1);
   header.height = 22;
@@ -47,8 +39,8 @@ export async function buildPropertyXlsx(rows: PropertyAgentRow[], info: { scope:
     cell.alignment = { vertical: "middle" };
   });
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: PROPERTY_COLUMNS.length } };
-  ws.getColumn("Website").eachCell({ includeEmpty: false }, (cell, n) => {
-    if (n === 1 || !cell.value) return;
+  for (const col of ["Website", "Email source page"]) ws.getColumn(col).eachCell({ includeEmpty: false }, (cell, n) => {
+    if (n === 1 || !cell.value || !/^https?:\/\//.test(String(cell.value))) return;
     const url = String(cell.value);
     cell.value = { text: url, hyperlink: url };
     cell.font = { color: { argb: "FF0077A8" }, underline: true };
@@ -64,8 +56,9 @@ export async function buildPropertyXlsx(rows: PropertyAgentRow[], info: { scope:
     ["Removed by Do Not Contact", info.dncRemoved],
     ["Timezone", `${PROPERTY_TIMEZONE} (Arizona does not use daylight saving)`],
     ["Licence lookup", AZ_LICENCE_LOOKUP],
-    ["Source", "Google Places API (New) + each agent's own public website; Hunter / Snov.io only where you clicked Find email"],
-    ["Note", "Emails, names and phones are only what was published or found — nothing is guessed. Check the licence before contacting."],
+    ["Email check", "Format and domain checked (valid format + the domain has mail servers). This does not prove the mailbox exists."],
+    ["Source", "Google Places API (New) finds the businesses (only the Place ID is kept); name, phone, website and email come from each agent's own public website."],
+    ["Note", "Nothing is guessed: missing names or phones are left blank. Every row has an email. Check the licence before contacting."],
   ];
   for (const l of lines) s.addRow(l);
   s.getRow(1).font = { bold: true, size: 14 };

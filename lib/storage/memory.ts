@@ -11,6 +11,7 @@ interface MemoryState {
   locks: Map<string, number>;
   rate: Map<string, { count: number; resetAt: number }>;
   kv?: Map<string, { value: string; expiresAt?: number }>;
+  hashes?: Map<string, Map<string, string>>;
 }
 
 // Survive hot reloads in dev and reuse within a warm serverless instance.
@@ -125,6 +126,40 @@ export class MemoryStore implements Store {
     const prev = this.kvMap().get(key);
     this.kvMap().set(key, { value: String(cur), expiresAt: prev?.expiresAt ?? (ttlSeconds ? Date.now() + ttlSeconds * 1000 : undefined) });
     return cur;
+  }
+
+  private hash(key: string) {
+    const all = (state.hashes ??= new Map());
+    let h = all.get(key);
+    if (!h) all.set(key, (h = new Map()));
+    return h;
+  }
+  async hGetMany(key: string, fields: string[]) {
+    const h = this.hash(key);
+    const out: Record<string, string> = {};
+    for (const f of fields) {
+      const v = h.get(f);
+      if (v !== undefined) out[f] = v;
+    }
+    return out;
+  }
+  async hSetMany(key: string, values: Record<string, string>) {
+    const h = this.hash(key);
+    for (const [f, v] of Object.entries(values)) h.set(f, v);
+  }
+  async hDel(key: string, fields: string[]) {
+    const h = this.hash(key);
+    for (const f of fields) h.delete(f);
+  }
+  async hKeys(key: string) {
+    return [...this.hash(key).keys()];
+  }
+  async hLen(key: string) {
+    return this.hash(key).size;
+  }
+  async delKey(key: string) {
+    state.hashes?.delete(key);
+    this.kvMap().delete(key);
   }
 
   async acquireLock(key: string, ttlSeconds: number) {

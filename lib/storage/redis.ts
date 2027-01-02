@@ -168,6 +168,46 @@ export class RedisStore implements Store {
     return v;
   }
 
+  async hGetMany(key: string, fields: string[]) {
+    const out: Record<string, string> = {};
+    for (let i = 0; i < fields.length; i += PLACE_CHUNK) {
+      const chunk = fields.slice(i, i + PLACE_CHUNK);
+      if (!chunk.length) continue;
+      const reply = (await this.redis.hmget(K.kv(key), ...chunk)) as unknown;
+      chunk.forEach((f, j) => {
+        const v = Array.isArray(reply) ? reply[j] : (reply as Record<string, unknown> | null)?.[f];
+        if (typeof v === "string" && v.length) out[f] = v;
+      });
+    }
+    return out;
+  }
+
+  async hSetMany(key: string, values: Record<string, string>) {
+    const entries = Object.entries(values);
+    for (let i = 0; i < entries.length; i += PLACE_CHUNK) {
+      await this.redis.hset(K.kv(key), Object.fromEntries(entries.slice(i, i + PLACE_CHUNK)));
+    }
+  }
+
+  async hDel(key: string, fields: string[]) {
+    for (let i = 0; i < fields.length; i += PLACE_CHUNK) {
+      const chunk = fields.slice(i, i + PLACE_CHUNK);
+      if (chunk.length) await this.redis.hdel(K.kv(key), ...chunk);
+    }
+  }
+
+  async hKeys(key: string) {
+    return ((await this.redis.hkeys(K.kv(key))) as string[]) ?? [];
+  }
+
+  async hLen(key: string) {
+    return Number(await this.redis.hlen(K.kv(key))) || 0;
+  }
+
+  async delKey(key: string) {
+    await this.redis.del(K.kv(key));
+  }
+
   async acquireLock(key: string, ttlSeconds: number) {
     const res = await this.redis.set(K.lock(key), "1", { nx: true, ex: ttlSeconds });
     return res === "OK";
