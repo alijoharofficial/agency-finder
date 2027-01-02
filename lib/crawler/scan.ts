@@ -148,6 +148,8 @@ export interface ScanOptions {
   titleRe?: RegExp;
   /** Called with each fetched page (same domain) so a caller can read its own signals. */
   inspect?: (html: string, url: string) => void;
+  /** Extra same-site paths to try after the homepage's own contact links (Property Agent Finder). Default none. */
+  extraPaths?: string[];
 }
 
 export async function scanWebsite(website: string, opts: ScanOptions = {}): Promise<ScanResult> {
@@ -192,7 +194,7 @@ export async function scanWebsite(website: string, opts: ScanOptions = {}): Prom
 
   // 2. Contact/about/team pages: links found on the homepage first, then the usual paths.
   const homeLinks = extractLinks(home.html, home.url);
-  const candidates = [...findContactLinks(homeLinks, home.url), ...FIXED_PATHS.map((p) => `${finalOrigin}${p}`)];
+  const candidates = [...findContactLinks(homeLinks, home.url), ...(opts.extraPaths ?? []).map((p) => `${finalOrigin}${p}`), ...FIXED_PATHS.map((p) => `${finalOrigin}${p}`)];
   const seen = new Set([normaliseForSeen(home.url)]);
   const extra: string[] = [];
   for (const c of candidates) {

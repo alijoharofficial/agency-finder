@@ -54,7 +54,15 @@ function toRow(a: Agency, status: LeadStatus | undefined): Row {
     emails: a.emails.map((e) => e.address).join("; "),
     emailType: primary?.type ?? "",
     emailCheck: mx,
-    noEmailReason: a.emails.length ? "" : !a.website ? "no website" : a.scan === "pending" ? "not scanned" : (a.site?.reason ?? a.scanNote ?? ""),
+    noEmailReason: a.emails.length
+      ? ""
+      : !a.website
+        ? "no website"
+        : a.scan === "pending"
+          ? "not scanned"
+          : a.rejectedEmails?.length
+            ? `email rejected: ${a.rejectedEmails[0].address} (${a.rejectedEmails[0].reason})`
+            : (a.site?.reason ?? a.scanNote ?? ""),
     leadScore: leadScore(a),
     dmName: a.dm?.name ?? "",
     dmTitle: a.dm?.title ?? "",

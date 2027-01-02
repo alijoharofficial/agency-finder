@@ -82,12 +82,108 @@ export interface AgentUserFields {
 
 export const DEFAULT_USER_FIELDS: AgentUserFields = { status: "New", licenceChecked: false, listingSeen: false, notes: "", updatedAt: 0 };
 
-export type PropertyAgentRow = PropertyAgent & AgentUserFields & { email?: string; emailSource?: EmailSource; doNotContact: boolean };
+export type EmailType = "Personal" | "Team" | "Office";
+export const EMAIL_CHECK_LABEL = "Format and domain checked";
 
-export interface PropertyQuery {
+/**
+ * An agent saved permanently (pa:agents). Every field except placeId, city/term (your search) and
+ * your own fields comes from the agent's own website — nothing from Google is stored here.
+ */
+export interface SavedAgent {
+  placeId: string;
+  /** Person named on the website (only when the site names exactly one agent). */
+  agentName?: string;
+  /** Business / site name published on the website (JSON-LD, og:site_name or page title). */
+  siteName?: string;
+  brokerage?: string;
+  city: string;
+  state: string;
+  term: string;
+  email: string;
+  emailType: EmailType;
+  /** Page the email was published on. */
+  emailPage: string;
+  emailCheck: typeof EMAIL_CHECK_LABEL;
+  /** Phone published on the website (tel: link or JSON-LD), blank if none. */
+  phone?: string;
+  /** Website as it loaded (after redirects). */
+  website: string;
+  siteKey: string;
+  homeSearch: boolean;
+  leadForm: boolean;
+  agentsListed: number;
+  pages: number;
+  review: boolean;
+  reviewReason?: string;
+  score: number;
+  scoreLines: ScoreLine[];
+  foundAt: number;
+  runId: string;
+  demo?: boolean;
+  /** Saved by an earlier version of this tool (before email-only runs); kept until it expires. */
+  legacy?: boolean;
+}
+
+export type PropertyAgentRow = SavedAgent & AgentUserFields & { doNotContact: boolean };
+
+// ─── Seen list ───────────────────────────────────────────────────────────────────────────
+
+export const SEEN_RESULTS = ["shown", "no_email", "website_error", "duplicate"] as const;
+export type SeenResult = (typeof SEEN_RESULTS)[number];
+
+/** One seen Place ID (pa:seen). Only the Place ID comes from Google. */
+export interface SeenEntry {
+  r: SeenResult;
+  at: number;
+  /** Website checks so far (website_error is retried until 3). */
+  n: number;
+  /** Short reason: "no website", "contact form only", "HTTP 500", "same email as …". */
+  why?: string;
+}
+
+export const WEBSITE_ERROR_TRIES = 3;
+
+export interface SeenStats {
+  total: number;
+  byResult: Record<SeenResult, number>;
+}
+
+// ─── Runs ────────────────────────────────────────────────────────────────────────────────
+
+/** One Google search in the plan: a page of "term in city", optionally biased to a smaller area. */
+export interface SearchStep {
   city: string;
   term: string;
+  page: number;
+  pageToken?: string;
+  area?: { lat: number; lng: number; radiusM: number; label: string };
+  /** Marker (no request): plan this city's smaller areas from the locations seen so far. */
+  planAreas?: true;
 }
+
+/** A Google result waiting for its website check (kept only inside the run, 30 days). */
+export interface Candidate {
+  placeId: string;
+  website: string;
+  city: string;
+  term: string;
+  /** Earlier website checks (website_error retries). */
+  tries: number;
+}
+
+export interface RunCounters {
+  /** Google results looked at. */
+  checked: number;
+  newWithEmail: number;
+  noEmail: number;
+  noWebsite: number;
+  alreadySeen: number;
+  websiteErrors: number;
+  duplicates: number;
+  doNotContact: number;
+}
+
+export const EMPTY_COUNTERS: RunCounters = { checked: 0, newWithEmail: 0, noEmail: 0, noWebsite: 0, alreadySeen: 0, websiteErrors: 0, duplicates: 0, doNotContact: 0 };
 
 export interface PropertyRunError {
   query: string;
@@ -99,27 +195,37 @@ export interface PropertyRunError {
 
 export interface PropertyRun {
   id: string;
+  /** 2 = email-only runs with the seen list. Runs without it are from the earlier version (read-only). */
+  version?: 2;
   createdAt: number;
   updatedAt: number;
   demo: boolean;
   status: "running" | "done" | "stopped" | "error";
-  stage: "search" | "scan" | "done";
-  params: { cities: string[]; terms: string[]; limit: ResultLimit; state: string };
-  queries: PropertyQuery[];
-  cursor: number;
-  /** Results asked per Google request (Google bills per request, not per result). */
-  pageSize: number;
-  requestsPlanned: number;
+  stage: "work" | "done";
+  params: { cities: string[]; terms: string[]; limit: ResultLimit; state: string; maxRequests: number };
+  /** Searches still to run, in order. */
+  queue: SearchStep[];
+  /** Result locations per city (to plan smaller areas without another request). */
+  cityPoints: Record<string, { lat: number; lng: number }[]>;
+  /** Cities whose smaller areas were already added to the queue. */
+  areasPlanned: string[];
+  candidates: Candidate[];
+  candCursor: number;
+  counters: RunCounters;
   requestsUsed: number;
-  /** Google returned results but none were new (duplicates) or none at all, per query. */
-  emptyQueries: number;
-  duplicates: number;
-  agents: PropertyAgent[];
-  scanCursor: number;
+  /** Place IDs of the agents saved in this run, in the order found. */
+  newIds: string[];
   errors: PropertyRunError[];
   stopReason?: string;
+  summary?: string;
+  suggestion?: string;
   log: { at: number; level: "info" | "warn" | "error"; message: string }[];
+  // Earlier-version fields (read-only runs)
+  agents?: LegacyAgent[];
 }
+
+/** Agent saved by the earlier version (inside its run, expires after 30 days). */
+export type LegacyAgent = PropertyAgent;
 
 export interface PropertyRunSummary {
   id: string;
@@ -127,16 +233,18 @@ export interface PropertyRunSummary {
   updatedAt: number;
   demo: boolean;
   status: PropertyRun["status"];
-  stage: PropertyRun["stage"];
+  stage: string;
   cities: string[];
   limit: ResultLimit;
   requestsUsed: number;
   agents: number;
   withEmail: number;
   errors: number;
+  version?: 2;
 }
 
 export function propertyRunSummary(r: PropertyRun): PropertyRunSummary {
+  const legacy = r.version !== 2;
   return {
     id: r.id,
     createdAt: r.createdAt,
@@ -147,9 +255,10 @@ export function propertyRunSummary(r: PropertyRun): PropertyRunSummary {
     cities: r.params.cities,
     limit: r.params.limit,
     requestsUsed: r.requestsUsed,
-    agents: r.agents.length,
-    withEmail: r.agents.filter((a) => a.emails.length).length,
+    agents: legacy ? (r.agents?.length ?? 0) : r.newIds.length,
+    withEmail: legacy ? (r.agents?.filter((a) => a.emails.length).length ?? 0) : r.newIds.length,
     errors: r.errors.length,
+    version: r.version,
   };
 }
 
@@ -157,12 +266,18 @@ export interface PropertySettings {
   state: string;
   cities: string[];
   terms: string[];
+  /** Google requests one search may use (you can lower it per search). */
+  maxRequestsPerRun: number;
+  /** Google requests this tool may use per day (Arizona date). */
+  dailyRequestLimit: number;
   /** Large brokerages: an office under one of these names is marked "Review". */
   brokerages: string[];
 }
 
 export const DEFAULT_PROPERTY_SETTINGS: PropertySettings = {
   state: "AZ",
+  maxRequestsPerRun: 10,
+  dailyRequestLimit: 30,
   cities: ["Phoenix", "Mesa", "Gilbert", "Chandler", "Glendale", "Peoria", "Scottsdale"],
   terms: ["real estate agent", "realtor", "real estate team"],
   brokerages: [
@@ -193,35 +308,19 @@ export const DEFAULT_PROPERTY_SETTINGS: PropertySettings = {
   ],
 };
 
-/** Property export columns, in this exact order. */
+/** Table and export columns, in this exact order. */
 export const PROPERTY_COLUMNS = [
   "Agent",
   "Brokerage",
   "City",
-  "State",
   "Email",
-  "Email source",
+  "Email type",
+  "Email source page",
   "Office phone",
   "Website",
   "Score",
   "Licence checked",
   "Listing seen",
   "Status",
-  "Email 1",
-  "Email 2",
-  "Email 3",
-  "Reply",
-  "Do not contact",
   "Notes",
-  "Timezone",
 ] as const;
-
-/**
- * Requests a search may use: one Google request per city × term (Google bills per request, so each
- * asks for a few results instead of paging). The search stops early once `limit` unique agents are found.
- */
-export function propertyEstimate(cities: number, terms: number, limit: number): { queries: number; requests: number; pageSize: number } {
-  const queries = Math.max(0, cities * terms);
-  const pageSize = queries ? Math.min(20, limit, Math.max(1, Math.ceil((limit * 1.5) / queries))) : 0;
-  return { queries, requests: queries, pageSize };
-}

@@ -54,24 +54,25 @@ export function ResultsTable({
   scanning?: boolean;
 }) {
   const [query, setQuery] = useState("");
-  const [hasEmail, setHasEmail] = useState(false);
+  const [view, setView] = useState<"email" | "noEmail">("email");
   const [emailType, setEmailType] = useState<"all" | EmailType>("all");
   const [minRating, setMinRating] = useState(0);
   const [maxDistance, setMaxDistance] = useState(0);
   const [statusFilter, setStatusFilter] = useState<"all" | LeadStatus>("all");
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "default", dir: "asc" });
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [onlyEmailExport, setOnlyEmailExport] = useState(false);
   const [verifiedExport, setVerifiedExport] = useState(false);
   const [hasDmEmail, setHasDmEmail] = useState(false);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [minScore, setMinScore] = useState(0);
   const [limit, setLimit] = useState(PAGE);
 
+  const withEmailCount = useMemo(() => places.filter((p) => p.emails.length > 0).length, [places]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const out = places.filter((p) => {
-      if (hasEmail && !p.emails.length) return false;
+      // Main list: rows with a valid email. The rest only under the "No email" view.
+      if (view === "email" ? !p.emails.length : p.emails.length > 0) return false;
       if (emailType !== "all" && !p.emails.some((e) => e.type === emailType)) return false;
       if (minRating && (p.rating ?? 0) < minRating) return false;
       if (maxDistance && p.distanceKm > maxDistance) return false;
@@ -95,12 +96,12 @@ export function ResultsTable({
       score: (a, b) => (leadScore(a) - leadScore(b)) * dir,
     };
     return out.sort(cmp[sort.key]);
-  }, [places, query, hasEmail, emailType, minRating, maxDistance, statusFilter, statuses, sort, hasDmEmail, verifiedOnly, minScore]);
+  }, [places, query, view, emailType, minRating, maxDistance, statusFilter, statuses, sort, hasDmEmail, verifiedOnly, minScore]);
 
   const visible = filtered.slice(0, limit);
   const allVisibleSelected = visible.length > 0 && visible.every((p) => selected.has(p.placeId));
   const someSelected = visible.some((p) => selected.has(p.placeId));
-  const filtersActive = Boolean(query || hasEmail || emailType !== "all" || minRating || maxDistance || statusFilter !== "all" || hasDmEmail || verifiedOnly || minScore);
+  const filtersActive = Boolean(query || emailType !== "all" || minRating || maxDistance || statusFilter !== "all" || hasDmEmail || verifiedOnly || minScore);
 
   function toggleSort(key: SortKey) {
     setSort((s) =>
@@ -128,7 +129,6 @@ export function ResultsTable({
 
   function resetFilters() {
     setQuery("");
-    setHasEmail(false);
     setEmailType("all");
     setMinRating(0);
     setMaxDistance(0);
@@ -139,7 +139,7 @@ export function ResultsTable({
   }
 
   const selectedIds = [...selected];
-  const exportOpts = { onlyEmail: onlyEmailExport, verifiedOnly: verifiedExport, ids: selectedIds.length ? selectedIds : undefined };
+  const exportOpts = { view, verifiedOnly: verifiedExport, ids: selectedIds.length ? selectedIds : undefined };
 
   return (
     <div className="space-y-4">
@@ -190,9 +190,24 @@ export function ResultsTable({
       </div>
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-        <div className="flex items-center gap-2">
-          <Switch id="has-email" checked={hasEmail} onCheckedChange={setHasEmail} />
-          <Label htmlFor="has-email">Has email</Label>
+        <div role="tablist" aria-label="Email" className="inline-flex rounded-xl border bg-muted/40 p-1 text-sm">
+          {(
+            [
+              ["email", `With email (${withEmailCount})`],
+              ["noEmail", `No email (${places.length - withEmailCount})`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              role="tab"
+              type="button"
+              aria-selected={view === k}
+              onClick={() => setView(k)}
+              className={cn("rounded-lg px-3 py-1 font-medium transition-colors", view === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground")}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <div className="flex items-center gap-2">
           <Switch id="has-dm" checked={hasDmEmail} onCheckedChange={setHasDmEmail} />
@@ -220,12 +235,6 @@ export function ResultsTable({
           </Button>
         )}
         <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-          <div className="flex items-center gap-2 pr-2">
-            <Checkbox id="only-email" checked={onlyEmailExport} onCheckedChange={(v) => setOnlyEmailExport(v === true)} />
-            <Label htmlFor="only-email" className="text-sm font-normal">
-              Export only rows with email
-            </Label>
-          </div>
           <div className="flex items-center gap-2 pr-2">
             <Checkbox id="verified-export" checked={verifiedExport} onCheckedChange={(v) => setVerifiedExport(v === true)} />
             <Label htmlFor="verified-export" className="text-sm font-normal">
@@ -502,7 +511,7 @@ const Dash = () => <span className="text-muted-foreground/60">—</span>;
 function noEmailReason(p: Agency, scanning: boolean): { text: string; tone: "muted" | "warn" | "info" } {
   if (!p.website) return { text: "No website", tone: "muted" };
   if (p.scan === "pending") return scanning ? { text: "Waiting for scan…", tone: "info" } : { text: "Not scanned — use “Scan emails”", tone: "info" };
-  const reason = p.site?.reason ?? p.scanNote ?? (p.scan === "done" ? "no email on site" : "site unreachable");
+  const reason = p.rejectedEmails?.length ? `email rejected: ${p.rejectedEmails[0].address} — ${p.rejectedEmails[0].reason}` : (p.site?.reason ?? p.scanNote ?? (p.scan === "done" ? "no email on site" : "site unreachable"));
   return { text: reason.charAt(0).toUpperCase() + reason.slice(1), tone: p.scan === "done" ? "muted" : "warn" };
 }
 

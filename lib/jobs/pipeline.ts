@@ -2,7 +2,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { config } from "@/lib/config";
 import { checkMx } from "@/lib/crawler/mx";
-import { applyPattern, splitName } from "@/lib/crawler/people";
+import { splitName } from "@/lib/crawler/people";
+import { keepValidEmails } from "@/lib/shared/email-rules";
 import { scanWebsite } from "@/lib/crawler/scan";
 import { baseDomain, hostOf } from "@/lib/crawler/extract";
 import { gated } from "@/lib/enrich/job";
@@ -549,10 +550,11 @@ const STATUS_RANK: Record<DmEmailStatus, number> = {
 };
 
 /**
- * Enrich one company: Places (website/phone/address) → website scan (emails, named people) →
- * Hunter Domain Search → Snov.io finder → pattern guess. Respects every credit limit; never throws for provider errors.
+ * Enrich one company: Places (website/phone/address) → website scan (emails, named people), checked
+ * with the shared email rules. Hunter Domain Search → Snov.io finder only when `useCredits` is set
+ * (a separate, confirmed click — never automatic). Emails are never guessed. Never throws for provider errors.
  */
-export async function enrichJobCompany(runId: string, companyId: string, opts: { includeBigBrand?: boolean } = {}): Promise<JobCompany> {
+export async function enrichJobCompany(runId: string, companyId: string, opts: { includeBigBrand?: boolean; useCredits?: boolean } = {}): Promise<JobCompany> {
   const agencies = await loadAgencyIndex().catch(() => null);
   return withLock(runId, async () => {
     const run = await mustGet(runId);
@@ -609,17 +611,16 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
     const domain = match.ok && website ? baseDomain(hostOf(website) ?? "") || undefined : undefined;
     if (website && !match.ok) notes.push(`Website not used: ${match.reason}`);
 
-    // MX check: drop emails whose domain cannot receive mail.
-    const mx = new Map<string, boolean | null>();
-    const mxOk = async (email: string) => {
-      const d = email.split("@")[1];
-      if (!d) return false;
-      if (!mx.has(d)) mx.set(d, run.demo ? true : await checkMx(d));
-      return mx.get(d) !== false;
-    };
+    // Shared email rules (own domain or personal mailbox, no role / builder / tracker address, MX).
+    const mxCache = new Map<string, boolean | null>();
+    const mxLookup = async (d: string) => (run.demo ? true : await checkMx(d));
+    const mxOk = async (email: string) => (await keepValidEmails([email], { website }, mxLookup, mxCache)).valid.length > 0;
     const usable: string[] = [];
-    if (domain) for (const e of rankJobEmails(emails)) if (await mxOk(e)) usable.push(e);
-
+    if (domain) {
+      const checked = await keepValidEmails(rankJobEmails(emails), { website }, mxLookup, mxCache);
+      usable.push(...checked.valid);
+      if (checked.rejected.length) notes.push(`Rejected: ${checked.rejected.slice(0, 3).map((r) => `${r.address} (${r.reason})`).join("; ")}`);
+    }
     // Candidates: website people first, then Hunter Domain Search (marketing / HR / management) on the matched domain.
     const candidates: Candidate[] = domain
       ? people
@@ -633,7 +634,8 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
             rank: jobTitleRank(p.title),
           }))
       : [];
-    if (domain && !run.demo && providerConfigured("hunter")) {
+    if (!opts.useCredits && !run.demo && (providerConfigured("hunter") || providerConfigured("snov"))) notes.push("Hunter / Snov.io not used (only when you choose “Use credits”)");
+    if (opts.useCredits && domain && !run.demo && providerConfigured("hunter")) {
       const r = await gated(
         "hunter",
         `domain:${domain}:jobs`,
@@ -677,7 +679,7 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
     if (person?.email && !(await mxOk(person.email))) person = { ...person, email: undefined, status: undefined };
 
     // Snov.io: confirm / find the chosen person's email when it is not verified yet.
-    if (person && domain && person.status !== "verified" && !run.demo && providerConfigured("snov")) {
+    if (opts.useCredits && person && domain && person.status !== "verified" && !run.demo && providerConfigured("snov")) {
       const n = splitName(person.name);
       const r = await gated<FoundEmail>(
         "snov",
@@ -698,19 +700,7 @@ export async function enrichJobCompany(runId: string, companyId: string, opts: {
       } else if (r === null) notes.push("Snov.io: no email found");
     }
 
-    // Pattern guess as a last resort for a named person.
-    if (person && !person.email && pattern && domain) {
-      const guess = applyPattern(pattern, person.name, domain);
-      if (guess) {
-        person = {
-          ...person,
-          email: guess,
-          status: "unverified_guess",
-          source: "pattern",
-        };
-        notes.push(`Pattern guess ${guess} (${pattern})`);
-      }
-    }
+    // Never guessed: a named person without a published or provider email stays without one.
 
     const found: EnrichmentFindings = {
       website,

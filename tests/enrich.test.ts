@@ -112,12 +112,14 @@ describe("decision-maker waterfall", () => {
     expect(dm).toMatchObject({ name: "Aisyah Rahman", title: "Founder", email: "aisyah.rahman@brightpixel.com.my", status: "verified", pattern: "{first}.{last}" });
   });
 
-  it("falls back to a pattern guess, then to the best generic inbox", async () => {
+  it("never guesses an email from a name and pattern; falls back to the best generic inbox", async () => {
     const guess = await enrichAgency(
       agency({ people: [{ name: "Aisyah Rahman", title: "CEO", source: "website" }], site: { pagesChecked: [], pattern: "{f}{last}" } }),
       deps().d,
     );
-    expect(guess).toMatchObject({ email: "arahman@brightpixel.com.my", status: "unverified_guess", source: "pattern", genericEmail: "hello@brightpixel.com.my" });
+    expect(guess.email).toBeUndefined();
+    expect(guess).toMatchObject({ status: "generic", genericEmail: "hello@brightpixel.com.my" });
+    expect(JSON.stringify(guess)).not.toContain("arahman@");
 
     const generic = await enrichAgency(agency(), deps().d);
     expect(generic).toMatchObject({ email: undefined, status: "generic", genericEmail: "hello@brightpixel.com.my", linkedin: "https://www.linkedin.com/company/brightpixel" });

@@ -7,23 +7,20 @@ import { propertyExportSchema } from "@/lib/property/schemas";
 
 export const maxDuration = 30;
 
-/** Export agents: "Ready" only by default (scope=all for everything). Do Not Contact matches are always removed. */
+/** Export "New this run" (scope=run&runId=…) or "All saved". Never a row without an email; Do Not Contact always removed. */
 export const GET = handle(async (req: Request) => {
   const url = new URL(req.url);
   const q = propertyExportSchema.parse(Object.fromEntries(url.searchParams));
-  let rows = await getAgentRows(await loadDncIndex());
-  if (q.ids) {
-    const set = new Set(q.ids);
-    rows = rows.filter((r) => set.has(r.placeId));
-  }
-  if (q.scope === "ready") rows = rows.filter((r) => r.status === "Ready");
+  if (q.scope === "run" && !q.runId) return jsonError(400, "Pick a search to export.");
+  let rows = await getAgentRows(await loadDncIndex(), { runId: q.scope === "run" ? q.runId : undefined });
+  rows = rows.filter((r) => r.email);
   const dncRemoved = rows.filter((r) => r.doNotContact).length;
   rows = rows.filter((r) => !r.doNotContact).sort((a, b) => b.score - a.score);
-  if (!rows.length && !dncRemoved) return jsonError(404, q.scope === "ready" ? 'No agents with status "Ready" — set some to Ready, or export all.' : "No agents to export yet.");
+  if (!rows.length && !dncRemoved) return jsonError(404, q.scope === "run" ? "This search found no new agents with email to export." : "No agents with email saved yet.");
 
   const fileName = `finder-io-property-agents-${azDate()}.xlsx`;
-  const buf = await buildPropertyXlsx(rows, { scope: q.scope === "ready" ? 'Status "Ready" only' : "All statuses", dncRemoved, generatedAt: new Date() });
-  if (!q.ids) await recordExport({ tool: "property", fileName, url: `${url.pathname}${url.search}`, runId: "all", rows: rows.length, dncRemoved });
+  const buf = await buildPropertyXlsx(rows, { scope: q.scope === "run" ? "New this run" : "All saved agents", dncRemoved, generatedAt: new Date() });
+  await recordExport({ tool: "property", fileName, url: `${url.pathname}${url.search}`, runId: q.scope === "run" ? q.runId! : "all", rows: rows.length, dncRemoved });
   return new Response(new Uint8Array(buf), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

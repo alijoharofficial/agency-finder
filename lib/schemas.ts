@@ -28,6 +28,8 @@ export const statusSchema = z.object({
 
 export const exportQuerySchema = z.object({
   format: z.enum(["xlsx", "csv"]).default("xlsx"),
+  /** "email" (default in the app): rows with a valid email; "noEmail": the rest. Old links without it export as before. */
+  view: z.enum(["email", "noEmail"]).optional(),
   onlyEmail: z
     .enum(["0", "1", "true", "false"])
     .optional()

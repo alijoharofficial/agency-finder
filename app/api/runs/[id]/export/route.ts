@@ -25,7 +25,9 @@ export const GET = handle(async (req: Request, ctx: RouteContext<"/api/runs/[id]
     const set = new Set(q.ids);
     places = places.filter((p) => set.has(p.placeId));
   }
-  if (q.onlyEmail) places = places.filter((p) => p.emails.length > 0);
+  // Rows without a valid email are exported only when asked for ("No email" view).
+  if (q.view === "email" || q.onlyEmail) places = places.filter((p) => p.emails.length > 0);
+  else if (q.view === "noEmail") places = places.filter((p) => !p.emails.length);
   if (q.verifiedOnly) places = places.filter((p) => p.dm?.status === "verified" && p.dm.email);
   // Do Not Contact: drop any agency whose email, decision-maker email or website domain is listed.
   const dnc = applyDnc(places, await loadDncIndex(), (a) => ({ emails: [...a.emails.map((e) => e.address), a.dm?.email, ...(a.people ?? []).map((x) => x.email)], websites: [a.website] }));
@@ -33,7 +35,7 @@ export const GET = handle(async (req: Request, ctx: RouteContext<"/api/runs/[id]
   const statuses = await store.getStatuses(places.map((p) => p.placeId));
 
   const date = myDate();
-  const base = `finder-io-agencies-${date}${q.onlyEmail ? "-with-email" : ""}${q.verifiedOnly ? "-verified-dm" : ""}`;
+  const base = `finder-io-agencies-${date}${q.view === "noEmail" ? "-no-email" : q.view === "email" || q.onlyEmail ? "-with-email" : ""}${q.verifiedOnly ? "-verified-dm" : ""}`;
   const url = new URL(req.url);
   // Selection exports (ids=…) are one-offs; only whole-run exports are listed for re-download.
   if (!q.ids) await recordExport({ tool: "agencies", fileName: `${base}.${q.format}`, url: `${url.pathname}${url.search}`, runId: id, rows: places.length, dncRemoved: dnc.removed });

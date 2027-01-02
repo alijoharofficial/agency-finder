@@ -40,6 +40,14 @@ export interface Store {
   /** Atomically add n to a counter and return the new value. */
   incrKey(key: string, n: number, ttlSeconds?: number): Promise<number>;
 
+  // Hashes of small JSON strings under the kv prefix (Property Agent Finder seen list / saved agents)
+  hGetMany(key: string, fields: string[]): Promise<Record<string, string>>;
+  hSetMany(key: string, values: Record<string, string>): Promise<void>;
+  hDel(key: string, fields: string[]): Promise<void>;
+  hKeys(key: string): Promise<string[]>;
+  hLen(key: string): Promise<number>;
+  delKey(key: string): Promise<void>;
+
   // Coordination
   acquireLock(key: string, ttlSeconds: number): Promise<boolean>;
   releaseLock(key: string): Promise<void>;

@@ -19,8 +19,9 @@ export const GET = handle(async (req: Request) => {
       const run = await getJobRun(q.runId);
       if (run) removed = applyDnc(run.companies, idx, (c) => ({ emails: [c.enrich?.person?.email, c.enrich?.inbox, ...(c.enrich?.emails ?? [])], websites: [c.enrich?.website, c.topJob.employerWebsite] })).removed;
     } else if (q.tool === "property") {
-      const rows = await getAgentRows(idx);
-      removed = rows.filter((r) => (q.scope === "all" || r.status === "Ready") && r.doNotContact).length;
+      // Property exports: "New this run" (runId) or "All saved".
+      const rows = await getAgentRows(idx, { runId: q.runId });
+      removed = rows.filter((r) => r.doNotContact).length;
     }
   }
   return NextResponse.json({ ok: true, removed, listSize: idx.size });

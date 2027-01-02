@@ -1,18 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { bestEmail, brokerageOffice, cityFromAddress, isBusinessEmail, matchBrokerage, scoreAgent, siteKeyOf } from "@/lib/property/score";
-import { DEFAULT_PROPERTY_SETTINGS, PROPERTY_COLUMNS, propertyEstimate, type PropertyAgent } from "@/lib/property/types";
+import { DEFAULT_PROPERTY_SETTINGS, PROPERTY_COLUMNS, type PropertyAgent } from "@/lib/property/types";
 
 const B = DEFAULT_PROPERTY_SETTINGS.brokerages;
 const site = (o: Partial<PropertyAgent["site"]> = {}): PropertyAgent["site"] => ({ scanned: true, working: true, homeSearch: false, leadForm: false, agentsListed: 0, pages: 3, ...o });
-
-describe("property estimate", () => {
-  it("one request per city × term; page size spreads the limit", () => {
-    expect(propertyEstimate(7, 3, 25)).toEqual({ queries: 21, requests: 21, pageSize: 2 });
-    expect(propertyEstimate(1, 1, 5)).toEqual({ queries: 1, requests: 1, pageSize: 5 });
-    expect(propertyEstimate(1, 1, 50).pageSize).toBe(20); // Google max per request
-    expect(propertyEstimate(0, 3, 25).requests).toBe(0);
-  });
-});
 
 describe("scoring", () => {
   it("gives every points line with a reason and totals 100 at most", () => {
@@ -77,8 +68,8 @@ describe("emails and address", () => {
     expect(cityFromAddress(undefined, "Phoenix")).toBe("Phoenix");
   });
   it("export has the 19 columns in the agreed order", () => {
-    expect(PROPERTY_COLUMNS.length).toBe(19);
-    expect(PROPERTY_COLUMNS[0]).toBe("Agent");
-    expect(PROPERTY_COLUMNS.at(-1)).toBe("Timezone");
+    expect([...PROPERTY_COLUMNS]).toEqual([
+      "Agent", "Brokerage", "City", "Email", "Email type", "Email source page", "Office phone", "Website", "Score", "Licence checked", "Listing seen", "Status", "Notes",
+    ]);
   });
 });

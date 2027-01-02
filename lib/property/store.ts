@@ -8,6 +8,7 @@ import {
   propertyRunSummary,
   type AgentUserFields,
   type PropertyAgent,
+  type SavedAgent,
   type PropertyRun,
   type PropertyRunSummary,
   type PropertySettings,
@@ -17,12 +18,15 @@ import {
 //   pa:runs          run index (summaries, newest first)
 //   pa:run:<id>      one run with its agents — Google Places content, kept PLACES_DATA_TTL_DAYS (30)
 //   pa:user          your own fields per place id (status, licence checked, listing seen, notes) — kept
-//   pa:settings      cities, terms, large-brokerage list
+//   pa:settings      cities, terms, large-brokerage list, request limits
+//   pa:agents        agents with a checked email — Place ID + what the agent's own website published (kept)
+//   pa:seen*         the seen list (see seen.ts)
 
 const INDEX = "pa:runs";
 const RUN = (id: string) => `pa:run:${id}`;
 const USER = "pa:user";
 const SETTINGS = "pa:settings";
+const AGENTS = "pa:agents";
 const MAX_RUNS = 100;
 
 const ttl = () => Math.max(1, config.placesDataTtlDays) * 86400;
@@ -47,14 +51,17 @@ export async function listPropertyRuns(): Promise<PropertyRunSummary[]> {
   return list.filter((r) => r.createdAt > cutoff);
 }
 
-/** Every saved agent across live runs, newest run first; an agent found twice keeps its newest copy. */
-export async function listAgents(): Promise<PropertyAgent[]> {
+/**
+ * Agents saved by the earlier version of this tool (inside their runs, expiring after 30 days),
+ * newest run first; an agent found twice keeps its newest copy.
+ */
+export async function listLegacyAgents(): Promise<PropertyAgent[]> {
   const runs = await listPropertyRuns();
   const full = await Promise.all(runs.map((r) => getPropertyRun(r.id)));
   const seen = new Set<string>();
   const out: PropertyAgent[] = [];
   for (const run of full) {
-    if (!run) continue;
+    if (!run || run.version === 2 || !run.agents) continue;
     for (const a of run.agents) {
       if (seen.has(a.placeId)) continue;
       seen.add(a.placeId);
@@ -99,19 +106,33 @@ export async function patchUserFields(ids: string[], patch: UserPatch): Promise<
 
 export async function getPropertySettings(): Promise<PropertySettings> {
   const saved = await getStore().getJson<Partial<PropertySettings>>(SETTINGS);
-  return { ...DEFAULT_PROPERTY_SETTINGS, ...(saved ?? {}) };
+  const s = { ...DEFAULT_PROPERTY_SETTINGS, ...(saved ?? {}) };
+  const n = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : d);
+  return { ...s, maxRequestsPerRun: n(s.maxRequestsPerRun, 10), dailyRequestLimit: n(s.dailyRequestLimit, 30) };
 }
 
 export async function savePropertySettings(s: PropertySettings): Promise<void> {
   await getStore().setJson(SETTINGS, s);
 }
 
-/** Update one agent inside its run (e.g. after "Find email"). */
-export async function updateAgent(runId: string, placeId: string, fn: (a: PropertyAgent) => PropertyAgent): Promise<PropertyAgent | null> {
-  const run = await getPropertyRun(runId);
-  const i = run?.agents.findIndex((a) => a.placeId === placeId) ?? -1;
-  if (!run || i < 0) return null;
-  run.agents[i] = fn(run.agents[i]);
-  await savePropertyRun(run);
-  return run.agents[i];
+// ─── Saved agents (permanent) ────────────────────────────────────────────────────────────
+
+export async function saveAgent(a: SavedAgent): Promise<void> {
+  await getStore().hSetMany(AGENTS, { [a.placeId]: JSON.stringify(a) });
+}
+
+export async function getSavedAgents(ids: string[]): Promise<SavedAgent[]> {
+  const raw = await getStore().hGetMany(AGENTS, ids);
+  return ids.map((id) => raw[id]).filter(Boolean).map((v) => JSON.parse(v) as SavedAgent);
+}
+
+export async function listSavedAgents(): Promise<SavedAgent[]> {
+  const keys = await getStore().hKeys(AGENTS);
+  const out: SavedAgent[] = [];
+  for (let i = 0; i < keys.length; i += 500) out.push(...(await getSavedAgents(keys.slice(i, i + 500))));
+  return out.sort((a, b) => b.foundAt - a.foundAt);
+}
+
+export async function countSavedAgents(): Promise<number> {
+  return getStore().hLen(AGENTS);
 }

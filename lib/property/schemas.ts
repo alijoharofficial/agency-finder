@@ -7,14 +7,18 @@ export const propertySearchSchema = z.object({
   cities: list(20),
   terms: list(6),
   limit: z.coerce.number().int(),
+  maxRequests: z.coerce.number().int().min(1).max(100).optional(),
   confirmed: z.boolean().default(false),
 });
 
 export const propertyEstimateSchema = z.object({
-  cities: z.string().default(""),
-  terms: z.string().default(""),
-  limit: z.coerce.number().int().default(25),
+  maxRequests: z.coerce.number().int().min(1).max(100).optional(),
 });
+
+export const seenActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("recheck") }),
+  z.object({ action: z.literal("reset"), confirm: z.string() }),
+]);
 
 export const agentPatchSchema = z.object({
   ids: z.array(z.string().min(1).max(300)).min(1).max(500),
@@ -33,10 +37,13 @@ export const propertySettingsSchema = z.object({
   cities: list(30),
   terms: list(10),
   brokerages: z.array(z.string().trim().min(1).max(60)).max(100),
+  maxRequestsPerRun: z.coerce.number().int().min(1).max(100).default(10),
+  dailyRequestLimit: z.coerce.number().int().min(0).max(5000).default(30),
 });
 
 export const propertyExportSchema = z.object({
-  scope: z.enum(["ready", "all"]).default("ready"),
+  scope: z.enum(["run", "all"]).default("all"),
+  runId: z.string().max(60).optional(),
   ids: z
     .string()
     .optional()

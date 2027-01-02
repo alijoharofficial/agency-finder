@@ -81,21 +81,22 @@ function walkJson(v: unknown, fn: (key: string, value: unknown, parent: Record<s
 }
 
 /** Find all candidate emails in an HTML string (text, mailto: links, obfuscation, Cloudflare, JSON-LD, meta tags). */
+/**
+ * Emails a visitor can see: visible page text (after entities and "name [at] domain [dot] com"),
+ * mailto: links, and Cloudflare-protected addresses (shown on the page by Cloudflare).
+ * Never read from scripts (JSON-LD included), styles, comments, templates, meta tags, attributes
+ * or any other source code — that is where third-party and builder addresses hide.
+ */
 export function extractEmails(html: string): string[] {
   const found = new Set<string>();
   const add = (raw: string) => {
     const cleaned = raw.trim().toLowerCase().replace(/^mailto:/, "").replace(/^[.,;:]+|[.,;:]+$/g, "");
     if (cleaned) found.add(cleaned);
   };
-
-  // JSON-LD "email" fields and <meta content="…@…"> (e.g. og:email, contact meta)
-  for (const e of jsonLdEmails(html)) for (const m of decodeHtmlEntities(e).matchAll(EMAIL_RE)) add(m[0]);
-  for (const m of html.matchAll(/<meta\b[^>]*content\s*=\s*(["'])(.*?)\1[^>]*>/gi)) {
-    for (const e of deobfuscate(decodeHtmlEntities(m[2])).matchAll(EMAIL_RE)) add(e[0]);
-  }
+  const page = withoutCode(html);
 
   // mailto: links (may be URL-encoded and carry ?subject=)
-  for (const m of html.matchAll(/mailto:([^"'?>\s]+)/gi)) {
+  for (const m of page.matchAll(/href\s*=\s*["']?\s*mailto:([^"'?>\s]+)/gi)) {
     let v = m[1];
     try {
       v = decodeURIComponent(v);
@@ -108,31 +109,29 @@ export function extractEmails(html: string): string[] {
     }
   }
 
-  // Cloudflare-protected addresses
-  for (const m of html.matchAll(/data-cfemail=["']([0-9a-f]+)["']/gi)) {
+  // Cloudflare-protected addresses (decoded by Cloudflare's script into visible text)
+  for (const m of page.matchAll(/data-cfemail=["']([0-9a-f]+)["']/gi)) {
     const e = decodeCfEmail(m[1]);
     if (e) add(e);
   }
-  for (const m of html.matchAll(/email-protection#([0-9a-f]+)/gi)) {
+  for (const m of page.matchAll(/email-protection#([0-9a-f]+)/gi)) {
     const e = decodeCfEmail(m[1]);
     if (e) add(e);
   }
 
-  // Visible text, after entity decoding and de-obfuscation
-  const text = deobfuscate(decodeHtmlEntities(stripTags(html)));
+  // Visible text only, after entity decoding and de-obfuscation
+  const text = deobfuscate(decodeHtmlEntities(page.replace(/<[^>]+>/g, " ")));
   for (const m of text.matchAll(EMAIL_RE)) add(m[0]);
-
-  // Raw HTML too (catches addresses in attributes / JSON-LD), with URL-encoded "@" (%40) decoded
-  for (const m of decodeHtmlEntities(html).replace(/%40/gi, "@").matchAll(EMAIL_RE)) add(m[0]);
 
   return [...found].filter((e) => !isJunkEmail(e));
 }
 
-function stripTags(html: string): string {
+/** HTML without scripts, styles, comments, templates, SVG and <head> — only what is rendered. */
+function withoutCode(html: string): string {
   return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|template|svg|iframe|object)\b[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, " ");
 }
 
 const JUNK_DOMAINS = [

@@ -186,3 +186,75 @@ export function cityFromAddress(address: string | undefined, fallback: string): 
   const m = address?.match(/,\s*([^,]+),\s*[A-Z]{2}\s+\d{5}/);
   return m?.[1]?.trim() || fallback;
 }
+
+/** Brokerage from an email or website domain (kw.com → Keller Williams). */
+const BROKERAGE_BY_DOMAIN: Record<string, string> = {
+  "kw.com": "Keller Williams",
+  "kwrealty.com": "Keller Williams",
+  "remax.com": "RE/MAX",
+  "remax.net": "RE/MAX",
+  "coldwellbanker.com": "Coldwell Banker",
+  "cbrealty.com": "Coldwell Banker",
+  "century21.com": "Century 21",
+  "c21.com": "Century 21",
+  "exprealty.com": "eXp Realty",
+  "exprealty.net": "eXp Realty",
+  "compass.com": "Compass",
+  "bhhs.com": "Berkshire Hathaway",
+  "bhhsaz.com": "Berkshire Hathaway",
+  "homesmart.com": "HomeSmart",
+  "realtyonegroup.com": "Realty ONE Group",
+  "russlyon.com": "Russ Lyon Sotheby's",
+  "westusa.com": "West USA Realty",
+  "myhomegroup.com": "My Home Group",
+  "realtyexecutives.com": "Realty Executives",
+  "longrealty.com": "Long Realty",
+};
+
+export function brokerageFromDomain(domain: string | undefined): string | undefined {
+  return domain ? BROKERAGE_BY_DOMAIN[baseDomain(domain)] : undefined;
+}
+
+/**
+ * Score out of 100 for a saved agent (every saved agent has a checked email and a working website):
+ * +30 business email · +25 solo agent or small team · +20 home search or lead form · +15 working website · +10 office phone.
+ */
+export function scoreSaved(a: {
+  email: string;
+  emailType: string;
+  review: boolean;
+  reviewReason?: string;
+  brokerage?: string;
+  agentsListed: number;
+  homeSearch: boolean;
+  leadForm: boolean;
+  pages: number;
+  phone?: string;
+}): { score: number; lines: ScoreLine[] } {
+  const biz = isBusinessEmail(a.email);
+  const small = !a.review && a.agentsListed <= 8;
+  const lines: ScoreLine[] = [
+    { points: biz ? 30 : 0, max: 30, label: "Business email", reason: biz ? `${a.email} (${a.emailType})` : `Free-mail address (${a.email}) — not counted` },
+    {
+      points: small ? 25 : 0,
+      max: 25,
+      label: "Solo agent or small team",
+      reason: a.review
+        ? (a.reviewReason ?? "Large brokerage office")
+        : a.agentsListed > 8
+          ? `${a.agentsListed} agents listed on the website`
+          : a.agentsListed > 0
+            ? `${a.agentsListed} agent${a.agentsListed === 1 ? "" : "s"} listed${a.brokerage ? `, works with ${a.brokerage}` : ""}`
+            : `Not a brokerage office${a.brokerage ? ` (agent with ${a.brokerage})` : ""}`,
+    },
+    {
+      points: a.homeSearch || a.leadForm ? 20 : 0,
+      max: 20,
+      label: "Home search or lead form",
+      reason: a.homeSearch && a.leadForm ? "Home search and lead form" : a.homeSearch ? "Home search / IDX on the site" : a.leadForm ? "Lead / contact form" : "Neither found",
+    },
+    { points: 15, max: 15, label: "Working website", reason: `Loaded (${a.pages} page${a.pages === 1 ? "" : "s"} checked)` },
+    { points: a.phone ? 10 : 0, max: 10, label: "Office phone", reason: a.phone ? `${a.phone} (on the website)` : "No phone on the website" },
+  ];
+  return { score: lines.reduce((n, l) => n + l.points, 0), lines };
+}
