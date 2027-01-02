@@ -4,16 +4,16 @@ import type { Metadata, Viewport } from "next";
 import { Providers } from "@/components/providers";
 import "./globals.css";
 
-const DESCRIPTION = "Find the teams that need you, and pitch yourself. Agency Finder and Job Finder by TECH24.";
+const DESCRIPTION = "Find the right people to contact. Agency Finder, Job Finder and Property Agent Finder by TECH24.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "http://localhost:3000"),
-  title: { default: "Resource Pitcher", template: "%s · Resource Pitcher" },
-  applicationName: "Resource Pitcher",
+  title: { default: "Finder.io", template: "%s · Finder.io" },
+  applicationName: "Finder.io",
   description: DESCRIPTION,
   robots: { index: false, follow: false },
-  openGraph: { title: "Resource Pitcher by TECH24", description: DESCRIPTION, siteName: "Resource Pitcher", type: "website" },
-  twitter: { card: "summary_large_image", title: "Resource Pitcher by TECH24", description: DESCRIPTION },
+  openGraph: { title: "Finder.io by TECH24", description: DESCRIPTION, siteName: "Finder.io", type: "website" },
+  twitter: { card: "summary_large_image", title: "Finder.io by TECH24", description: DESCRIPTION },
 };
 
 export const viewport: Viewport = {

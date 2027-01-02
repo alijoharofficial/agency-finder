@@ -73,32 +73,42 @@ export interface CreditsResponse {
 }
 
 export interface UsageBar {
-  service: "Google Places" | "Hunter" | "Snov.io" | "JSearch";
-  /** null = no counter stored yet ("not tracked"). */
-  used: number | null;
+  service: "Google Places" | "Hunter" | "Snov.io" | "JSearch" | "Serper";
+  /** "ok": counter read (0 when nothing used yet) · "untracked": no counter exists for this service · "error": Upstash could not be read. */
+  state: "ok" | "untracked" | "error";
+  used: number;
   limit: number;
   unit: string;
   note?: string;
   pct: number;
+  /** ok < 80 % · warn ≥ 80 % · block ≥ 95 % (new searches blocked). */
+  level: "ok" | "warn" | "block";
+  breakdown?: { label: string; used: number }[];
 }
 
 export interface ExportEntryInfo {
   id: string;
-  tool: "agencies" | "jobs";
+  tool: "agencies" | "jobs" | "property";
   fileName: string;
   url: string;
   runId: string;
   rows: number;
   at: number;
+  dncRemoved?: number;
 }
+
+export type NextStepsByTool = Record<"agencies" | "jobs" | "property", string[]>;
 
 export interface DashboardResponse {
   ok: true;
   name: string;
-  nextSteps: string[];
+  nextSteps: NextStepsByTool;
   demo: { places: boolean; jsearch: boolean };
   agencies: { saved: number; withEmail: number; decisionMakers: number; runs: number; lastRunAt: number | null };
-  jobs: { companies: number; jobA: number; jobB: number; runs: number; lastRunAt: number | null; jsearchUsed: number; jsearchLimit: number };
+  jobs: { companies: number; jobA: number; jobB: number; runs: number; lastRunAt: number | null; jsearchUsed: number; jsearchLimit: number; jsearchState: UsageBar["state"] };
+  property: { saved: number; withEmail: number; ready: number; runs: number; lastRunAt: number | null };
   usage: UsageBar[];
   exports: ExportEntryInfo[];
+  /** Parts that could not be loaded (the rest of the page still works). */
+  errors: string[];
 }

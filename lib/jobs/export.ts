@@ -111,16 +111,16 @@ function styleHeader(ws: ExcelJS.Worksheet) {
   };
 }
 
-export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<Buffer> {
+export async function buildJobsXlsx(run: JobRun, profile: JobProfile, extra: { dncRemoved?: number } = {}): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "Resource Pitcher by TECH24";
+  wb.creator = "Finder.io by TECH24";
   wb.created = new Date();
   const leads = buildLeads(run);
 
   // Summary
   const s = wb.addWorksheet("Summary");
   s.columns = [{ width: 34 }, { width: 18 }];
-  s.addRow(["Resource Pitcher — Job Finder"]).font = { bold: true, size: 14 };
+  s.addRow(["Finder.io — Job Finder"]).font = { bold: true, size: 14 };
   s.addRow(["Run", run.id]);
   s.addRow(["Created", new Date(run.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC"]);
   s.addRow(["Date posted", run.params.datePosted]);
@@ -131,6 +131,7 @@ export async function buildJobsXlsx(run: JobRun, profile: JobProfile): Promise<B
   s.addRow(["Filtered out", run.filtered.length]);
   s.addRow(["Companies", run.companies.length]);
   s.addRow(["Leads with an email", leads.length]);
+  s.addRow(["Removed by Do Not Contact", extra.dncRemoved ?? 0]);
   s.addRow([]);
   s.addRow(["Companies per tier", "Count"]).font = { bold: true };
   for (const t of TIER_ORDER) s.addRow([t, run.companies.filter((c) => c.tier === t).length]);

@@ -1,4 +1,5 @@
 import "server-only";
+import { limitFor } from "@/lib/limits";
 import { currentMonthKey } from "@/lib/config";
 import { getStore } from "@/lib/storage";
 import type { RawJob } from "./filter";
@@ -39,7 +40,7 @@ export interface JSearchUsage {
   used: number;
   limit: number;
   left: number;
-  /** false = no counter stored yet this month. */
+  /** false = no counter stored yet this month (shown as "0 used this month"). */
   tracked: boolean;
   configured: boolean;
 }
@@ -48,7 +49,7 @@ export async function jsearchUsage(): Promise<JSearchUsage> {
   const month = currentMonthKey();
   const raw = await getStore().getJson<number>(jsearchUsageKey(month));
   const used = Number(raw ?? 0);
-  const limit = jsearchConfig.monthlyLimit;
+  const limit = await limitFor("jsearch");
   return {
     month,
     used,
@@ -282,10 +283,11 @@ export interface JSearchRawResponse {
 export async function jsearchSearch(opts: JSearchParams): Promise<JSearchRawResponse> {
   const store = getStore();
   const key = jsearchUsageKey();
+  const limit = await limitFor("jsearch");
   const total = await store.incrKey(key, 1, MONTH_TTL_S);
-  if (total > jsearchConfig.monthlyLimit) {
+  if (total > limit) {
     await store.incrKey(key, -1);
-    throw new JSearchError(`JSearch monthly limit reached (${jsearchConfig.monthlyLimit} requests). It resets on the 1st.`, 429, true);
+    throw new JSearchError(`JSearch monthly limit reached (${limit} requests). It resets on the 1st — raise it in Settings if you have quota left.`, 429, true);
   }
 
   let res: Response;

@@ -4,7 +4,9 @@ import { config, currentMonthKey } from "@/lib/config";
 import { mapLimit } from "@/lib/crawler/scan";
 import { demoRawPlaces, DEMO_COUNT } from "@/lib/places/demo";
 import { generateGrid, milesToKm } from "@/lib/places/geo";
+import { explainPlacesError } from "@/lib/places/errors";
 import { PlacesApiError, searchText } from "@/lib/places/google";
+import { GoogleCapError, limitFor, refundGoogle, reserveGoogle, startable } from "@/lib/limits";
 import { getStore } from "@/lib/storage";
 import type { Agency, Run, RunParams, RunSummary, SearchTask } from "@/lib/types";
 import { toSummary } from "@/lib/types";
@@ -37,27 +39,23 @@ export interface Quota {
   maxPerMonth: number;
   freeMonthly: number;
   remainingMonth: number;
+  /** Requests a new search may still plan (blocked at 95 % of the monthly limit). */
+  startable: number;
 }
 
-/** Day key in Malaysia time (Google's Places daily quota resets at midnight Pacific; this is for display). */
-export function googleDayKey(d = new Date()) {
-  return `google:day:${new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 10)}`;
-}
-
-export async function countGoogleDay(n: number) {
-  await getStore().incrKey(googleDayKey(), n, 3 * 86400);
-}
+export { googleDayKey } from "@/lib/limits";
 
 export async function getQuota(): Promise<Quota> {
   const month = currentMonthKey();
-  const used = await getStore().getUsage(month);
+  const [used, maxPerMonth] = await Promise.all([getStore().getUsage(month), limitFor("google")]);
   return {
     month,
     usedThisMonth: used,
     maxPerRun: config.maxRequestsPerRun,
-    maxPerMonth: config.maxRequestsPerMonth,
+    maxPerMonth,
     freeMonthly: config.freeMonthlyRequests,
-    remainingMonth: Math.max(0, config.maxRequestsPerMonth - used),
+    remainingMonth: Math.max(0, maxPerMonth - used),
+    startable: startable(used, maxPerMonth),
   };
 }
 
@@ -90,10 +88,17 @@ export async function createRun(params: RunParams): Promise<Run> {
         409,
       );
     }
-    if (planned > quota.remainingMonth) {
+    if (quota.startable === 0) {
       throw new RunError(
-        `This search needs up to ${planned} requests but only ${quota.remainingMonth} remain under ` +
-          `MAX_REQUESTS_PER_MONTH (${quota.maxPerMonth}) this month.`,
+        `Google is at ${quota.usedThisMonth} of ${quota.maxPerMonth} requests this month (95 % or more) — new searches are blocked. ` +
+          `Raise the Google limit in Settings if you still have free quota, or wait for the 1st.`,
+        409,
+      );
+    }
+    if (planned > quota.startable) {
+      throw new RunError(
+        `This search needs up to ${planned} requests but only ${quota.startable} are left this month ` +
+          `(${quota.usedThisMonth} of ${quota.maxPerMonth} used this month). Reduce radius, keywords or pages.`,
         409,
       );
     }
@@ -238,7 +243,6 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
   const store = getStore();
   const center = run.params.center;
   const radiusKm = milesToKm(run.params.radiusMiles);
-  const month = currentMonthKey();
   const found: { place: RawPlace; keyword: string }[] = [];
   let processed = 0;
   let stop: { kind: NonNullable<Run["capHit"]>; message: string } | undefined;
@@ -256,25 +260,23 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
     await new Promise((r) => setTimeout(r, 450));
   } else {
     const maxRun = config.maxRequestsPerRun;
-    const maxMonth = config.maxRequestsPerMonth;
     // Reserve a slot before each attempt (keeps caps exact under concurrency) and hand it back
     // when the attempt fails, so only successful Google requests are counted.
     const reserve = async () => {
       if (stop) throw new CapReached(stop.kind === "month" ? "month" : "run");
       if (run.requestsUsed >= maxRun) throw new CapReached("run");
       run.requestsUsed++;
-      const total = await store.incrUsage(month, 1);
-      if (total > maxMonth) {
+      try {
+        await reserveGoogle("agencies", "search");
+      } catch (e) {
         run.requestsUsed--;
-        await store.incrUsage(month, -1);
-        throw new CapReached("month");
+        if (e instanceof GoogleCapError) throw new CapReached("month");
+        throw e;
       }
-      await countGoogleDay(1);
     };
     const refund = async () => {
       run.requestsUsed = Math.max(0, run.requestsUsed - 1);
-      await store.incrUsage(month, -1);
-      await countGoogleDay(-1);
+      await refundGoogle("agencies", "search");
     };
 
     const batch = run.tasks.slice(run.taskCursor, run.taskCursor + SEARCH_BATCH);
@@ -297,9 +299,9 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
         if (e instanceof CapReached && !stop) {
           stop = { kind: e.kind, message: e.message };
         } else if (e instanceof PlacesApiError && e.status === 429 && !stop) {
-          stop = { kind: "google", message: e.message };
-        } else if (e instanceof PlacesApiError && (e.status === 401 || e.status === 403) && !stop) {
-          stop = { kind: "auth", message: `${e.message}. Check that the key is valid and "Places API (New)" is enabled.` };
+          stop = { kind: "google", message: explainPlacesError(e).text };
+        } else if (e instanceof PlacesApiError && (e.status === 400 || e.status === 401 || e.status === 403) && e.kind !== "other" && !stop) {
+          stop = { kind: "auth", message: explainPlacesError(e).text };
         }
         return { task, err: e };
       }
@@ -308,7 +310,7 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
     for (const o of outcomes) {
       if ("skipped" in o) continue;
       if ("err" in o && o.err) {
-        const isStop = o.err instanceof CapReached || (o.err instanceof PlacesApiError && [401, 403, 429].includes(o.err.status));
+        const isStop = o.err instanceof CapReached || (o.err instanceof PlacesApiError && o.err.stops);
         if (!isStop) {
           log(run, `Search "${o.task.keyword}" (cell ${o.task.cell + 1}) failed: ${o.err.message}`, "warn");
           console.error(`[search] run=${run.id} keyword="${o.task.keyword}" cell=${o.task.cell} error=${o.err.message}`);
@@ -384,8 +386,8 @@ async function stepSearch(run: Run, deadline: number): Promise<Omit<StepResult, 
     run.capMessage = stop.message;
     const why: Record<NonNullable<Run["capHit"]>, string> = {
       run: `MAX_REQUESTS_PER_RUN (${config.maxRequestsPerRun}) reached`,
-      month: `MAX_REQUESTS_PER_MONTH (${config.maxRequestsPerMonth}) reached`,
-      google: `Google quota exceeded (429) — ${stop.message}`,
+      month: "Google monthly request limit reached (Settings → Free tier limits)",
+      google: stop.message,
       auth: stop.message,
     };
     log(run, `Stopped searching: ${why[stop.kind]}. Keeping ${run.counts.kept} agencies found so far and continuing.`, stop.kind === "auth" ? "error" : "warn");

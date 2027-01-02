@@ -61,14 +61,14 @@ export function cleanPersonName(raw: string): string | null {
   return tokens.map((t) => (/^[A-Z]{2,}$/.test(t) ? t[0] + t.slice(1).toLowerCase() : t)).join(" ");
 }
 
-function cleanTitle(raw: string): string | null {
+function cleanTitle(raw: string, titleRe: RegExp = TITLE_RE): string | null {
   const t = raw.replace(/\s+/g, " ").replace(/^[-–—•·|:,\s]+|[-–—•·|:,\s.]+$/g, "").trim();
-  if (!t || t.length > 70 || !TITLE_RE.test(t)) return null;
+  if (!t || t.length > 70 || !titleRe.test(t)) return null;
   return t;
 }
 
 /** People with titles found on a page: JSON-LD Person, "Name – Title" lines, name/title on adjacent lines, "founded by Name". */
-export function extractPeople(html: string): Person[] {
+export function extractPeople(html: string, titleRe: RegExp = TITLE_RE): Person[] {
   const found = new Map<string, Person>();
   const add = (name: string | null, title: string | null) => {
     if (!name || !title) return;
@@ -85,7 +85,7 @@ export function extractPeople(html: string): Person[] {
       const o = v as Record<string, unknown>;
       const type = String(o["@type"] ?? "");
       if (/person/i.test(type) && typeof o.name === "string") {
-        add(cleanPersonName(o.name), typeof o.jobTitle === "string" ? cleanTitle(o.jobTitle) : null);
+        add(cleanPersonName(o.name), typeof o.jobTitle === "string" ? cleanTitle(o.jobTitle, titleRe) : null);
       }
       for (const val of Object.values(o)) visit(val, depth + 1);
     };
@@ -96,14 +96,14 @@ export function extractPeople(html: string): Person[] {
   const lines = htmlToLines(html);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.length > 100 || !TITLE_RE.test(line)) continue;
+    if (line.length > 100 || !titleRe.test(line)) continue;
     // "Aisyah Rahman – Founder & CEO", "Aisyah Rahman, CEO", "CEO: Aisyah Rahman"
     const parts = line.split(/\s+[-–—|]\s+|,\s+|:\s+/);
     if (parts.length >= 2) {
       for (let a = 0; a < parts.length; a++) {
         const name = cleanPersonName(parts[a]);
         if (!name) continue;
-        const title = cleanTitle(parts.filter((_, b) => b !== a).join(", "));
+        const title = cleanTitle(parts.filter((_, b) => b !== a).join(", "), titleRe);
         if (title) {
           add(name, title);
           break;
@@ -111,7 +111,7 @@ export function extractPeople(html: string): Person[] {
       }
       continue;
     }
-    const title = cleanTitle(line);
+    const title = cleanTitle(line, titleRe);
     if (!title) continue;
     // Name on the line just above (most team cards) or just below.
     const above = i > 0 ? cleanPersonName(lines[i - 1]) : null;

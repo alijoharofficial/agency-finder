@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { config, currentMonthKey } from "@/lib/config";
+import { config } from "@/lib/config";
 import { checkMx } from "@/lib/crawler/mx";
 import { applyPattern, splitName } from "@/lib/crawler/people";
 import { scanWebsite } from "@/lib/crawler/scan";
@@ -11,7 +11,7 @@ import { hunterDomainSearch, type FoundEmail } from "@/lib/enrich/providers/hunt
 import { snovEmailFinder } from "@/lib/enrich/providers/snov";
 import { mapProviderStatus } from "@/lib/enrich/waterfall";
 import { RunError } from "@/lib/pipeline/errors";
-import { countGoogleDay } from "@/lib/pipeline/run";
+import { GoogleCapError, refundGoogle, reserveGoogle, startable } from "@/lib/limits";
 import { searchText } from "@/lib/places/google";
 import { getStore } from "@/lib/storage";
 import { DEFAULT_CENTER, emptyJobStats, type DmEmailStatus, type EmailPattern } from "@/lib/types";
@@ -99,9 +99,16 @@ export async function createJobRun(input: {
   const demo = !jsearchConfig.configured;
   if (!demo) {
     const u = await jsearchUsage();
-    if (queries.length > u.left) {
+    const canStart = input.debug ? u.left : startable(u.used, u.limit);
+    if (!input.debug && canStart === 0) {
       throw new RunError(
-        `This search needs ${queries.length} JSearch requests but only ${u.left} of ${u.limit} are left in ${u.month}. Remove some keywords or wait for the reset on the 1st.`,
+        `JSearch is at ${u.used} of ${u.limit} requests this month (95 % or more) — new searches are blocked. Raise the JSearch limit in Settings if you still have quota, or wait for the 1st.`,
+        409,
+      );
+    }
+    if (queries.length > canStart) {
+      throw new RunError(
+        `This search needs ${queries.length} JSearch requests but only ${canStart} can start this month (${u.used} of ${u.limit} used). Remove some keywords or wait for the reset on the 1st.`,
         409,
       );
     }
@@ -482,8 +489,6 @@ async function placesLookup(
     notes.push("Google Places not connected — used the employer website from the job post");
     return null;
   }
-  const store = getStore();
-  const month = currentMonthKey();
   let reserved = false;
   try {
     const res = await searchText({
@@ -497,19 +502,18 @@ async function placesLookup(
       fieldMask: PLACE_FIELDS,
       maxRetries: 1,
       beforeRequest: async () => {
-        const total = await store.incrUsage(month, 1);
-        if (total > config.maxRequestsPerMonth) {
-          await store.incrUsage(month, -1);
-          throw new RunError("Google monthly request cap reached", 429);
+        try {
+          await reserveGoogle("jobs", "search");
+        } catch (e) {
+          if (e instanceof GoogleCapError) throw new RunError("Google monthly request cap reached", 429);
+          throw e;
         }
         reserved = true;
-        await countGoogleDay(1);
       },
       afterFailure: async () => {
         if (reserved) {
           reserved = false;
-          await store.incrUsage(month, -1);
-          await countGoogleDay(-1);
+          await refundGoogle("jobs", "search");
         }
       },
     });

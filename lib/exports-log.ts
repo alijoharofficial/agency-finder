@@ -1,10 +1,10 @@
 import "server-only";
 import { getStore } from "@/lib/storage";
 
-// Every export (both tools) is logged so the Dashboard and the Exports page can list them.
+// Every export (all three tools) is logged so the Dashboard and the Exports page can list them.
 // Links regenerate the file from the stored run, so nothing large is stored here.
 
-export type ExportTool = "agencies" | "jobs";
+export type ExportTool = "agencies" | "jobs" | "property";
 
 export interface ExportEntry {
   id: string;
@@ -14,6 +14,8 @@ export interface ExportEntry {
   url: string;
   runId: string;
   rows: number;
+  /** Rows removed by the Do Not Contact list (exports made before it existed have none). */
+  dncRemoved?: number;
   at: number;
 }
 
@@ -40,4 +42,9 @@ export async function listExports(limit = MAX): Promise<ExportEntry[]> {
 /** YYYY-MM-DD in Malaysia time. */
 export function myDate(d = new Date()): string {
   return new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+/** YYYY-MM-DD in Arizona time (America/Phoenix, UTC−7 all year) for Property Agent Finder files. */
+export function azDate(d = new Date()): string {
+  return new Date(d.getTime() - 7 * 3600_000).toISOString().slice(0, 10);
 }

@@ -30,6 +30,7 @@ import { leadScore } from "@/lib/enrich/score";
 import type { Agency, DmEmailStatus, EmailInfo, EmailType, LeadStatus } from "@/lib/types";
 import { LEAD_STATUS_LABEL, LEAD_STATUSES } from "@/lib/types";
 import { cn, hostname } from "@/lib/utils";
+import { DncNote } from "@/components/dnc/dnc-note";
 
 type SortKey = "default" | "name" | "distance" | "rating" | "reviews" | "score";
 type SortDir = "asc" | "desc";
@@ -241,6 +242,7 @@ export function ResultsTable({
               <FileText /> CSV{selected.size ? ` (${selected.size})` : ""}
             </a>
           </Button>
+          <DncNote tool="agencies" runId={runId} />
         </div>
       </div>
 

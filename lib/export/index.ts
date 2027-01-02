@@ -78,9 +78,10 @@ export async function buildXlsx(
   agencies: Agency[],
   statuses: Record<string, LeadStatus>,
   run: RunSummary,
+  extra: { dncRemoved?: number } = {},
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "Resource Pitcher by TECH24";
+  wb.creator = "Finder.io by TECH24";
   wb.created = new Date();
 
   const ws = wb.addWorksheet("Leads", { views: [{ state: "frozen", ySplit: 1 }] });
@@ -128,6 +129,7 @@ export async function buildXlsx(
     ["Radius", `${p.radiusMiles} miles`],
     ["Keywords", p.keywords.join(", ")],
     ["Rows", String(agencies.length)],
+    ["Removed by Do Not Contact", String(extra.dncRemoved ?? 0)],
     ["Source", "Google Places API (New) + public company websites (+ Serper / Hunter / Snov.io for decision-makers when connected)"],
     ["Email status", "verified = provider-verified or published on the company site · likely = accept-all/unknown · unverified_guess = company pattern applied · generic = role inbox only"],
   ];
